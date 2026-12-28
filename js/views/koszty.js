@@ -192,7 +192,7 @@ export default {
         s.dane = { ...s.dane, expenses: s.dane.expenses.filter((x) => x.id !== e.id) };
         ctx.scal({});
         ctx.cofnij(`Usunięto koszt ${formatZl(e.amount_gr)}`, [{ tabela: 'expenses', wiersz: e }]);
-        ctx.nawiguj('koszty');
+        ctx.wroc('koszty');
       });
     },
     async 'usun-regule'(el, ctx) {
@@ -225,7 +225,7 @@ export default {
         const zapisany = e ? await ctx.db.zmien('expenses', e.id, wiersz) : await ctx.db.wstaw('expenses', { ...wiersz, source: 'reczne' });
         ctx.scal({ expenses: [zapisany] });
         ctx.toast(e ? 'Zapisano koszt' : `Dodano koszt ${formatZl(zapisany.amount_gr)}`);
-        ctx.nawiguj('koszty');
+        ctx.wroc('koszty');
       });
     },
     async regula(form, ctx) {

@@ -4,17 +4,44 @@
 import { wszystkieNaleznosci } from './okresy.js';
 import { roznicaDni } from './utils.js';
 
+const miesiac = (data) => data.slice(0, 7);
+
+/** Należności klienta (albo wskazanego najmu), których okres obejmuje miesiąc „Za miesiąc” wpłaty. */
+const zaMiesiac = (pozycje, w) => pozycje.filter((p) => !p.otwarcie && miesiac(p.poczatek) <= miesiac(w.for_month)
+  && miesiac(p.koniec) >= miesiac(w.for_month) && (!w.rental_id || p.najemId === w.rental_id));
+
+/**
+ * Czy wpłata wchodzi do salda klienta (0.28.0) – jedna reguła dla rozliczenia, kartoteki i rozbicia salda:
+ *  - data w przyszłości → jeszcze nie (wpłata zaplanowana),
+ *  - „Za miesiąc” (for_month) → decyduje ten miesiąc, a nie data przelewu: za okres rozliczony nie wchodzi (nie robi
+ *    nadpłaty), za późniejszy wchodzi, nawet gdy pieniądze przyszły przed „Rozliczone do”,
+ *  - bez „Za miesiąc” → decyduje data: po „Rozliczone do” i nie wcześniej niż start danych.
+ * @param {object} w wpłata
+ * @param {{ pozycje?: Array, rozliczoneDo?: string|null, dataStart?: string|null, dzis: string }} o
+ */
+export function wplataLiczySie(w, { pozycje = [], rozliczoneDo = null, dataStart = null, dzis }) {
+  if (w.booked_on > dzis) return false;
+  if (w.for_month) {
+    const okresy = zaMiesiac(pozycje, w);
+    if (okresy.length) return !okresy.every((p) => p.rozliczone);
+    return (rozliczoneDo == null || miesiac(w.for_month) > miesiac(rozliczoneDo))
+      && (dataStart == null || miesiac(w.for_month) >= miesiac(dataStart));
+  }
+  return (rozliczoneDo == null || w.booked_on > rozliczoneDo) && (dataStart == null || w.booked_on >= dataStart);
+}
+
 /**
  * Rozliczenie jednego klienta.
  * @param {object} k
  * @param {Array} k.naleznosci należności jego najmów (okresy.naleznosciNajmu), z polem kod (numer jednostki)
  * @param {Array} k.wplaty wpłaty kind = 'czynsz' tego klienta; rental_id = wpłata przypisana ręcznie do jednostki
- *   (najpierw pokrywa należności tego najmu od najstarszej, reszta – pozostałe jak zwykle)
+ *   (najpierw pokrywa należności tego najmu od najstarszej, reszta – pozostałe jak zwykle); for_month = „Za miesiąc”
+ *   (najpierw należność tego miesiąca, reszta jak zwykle). Które wpłaty wchodzą do salda – wplataLiczySie
  * @param {number} k.saldoOtwarcia clients.opening_balance_gr (ujemne = zaległość)
  * @param {string} k.dataStart, k.dzis RRRR-MM-DD
  * @param {number} k.tolerancja dni (settings.tolerance_days)
  * @param {string|null} k.rozliczoneDo settings.settled_through (0.26.0): wszystko do tego dnia uznane za rozliczone –
- *   należności z terminem do tego dnia są opłacone (rozliczone: true), wpłaty z datą do tego dnia i saldo otwarcia
+ *   należności z terminem do tego dnia są opłacone (rozliczone: true), wpłaty za ten okres i saldo otwarcia
  *   (gdy rozliczoneDo ≥ dataStart) nie wchodzą do rozliczenia. Przychód kasowy (Raporty, ryczałt) liczy wpłaty jak dotąd.
  */
 export function rozliczKlienta({ naleznosci, wplaty, saldoOtwarcia = 0, dataStart, dzis, tolerancja = 0, rozliczoneDo = null }) {
@@ -31,18 +58,19 @@ export function rozliczKlienta({ naleznosci, wplaty, saldoOtwarcia = 0, dataStar
   pozycje.sort((a, b) => a.termin.localeCompare(b.termin) || (b.otwarcie ? 1 : 0) - (a.otwarcie ? 1 : 0)
     || String(a.kod).localeCompare(String(b.kod), 'pl', { numeric: true }));
 
-  const ruchy = wplaty.filter((w) => rozliczoneDo == null || w.booked_on > rozliczoneDo)
+  const ruchy = wplaty.filter((w) => wplataLiczySie(w, { pozycje, rozliczoneDo, dataStart, dzis }))
     .sort((a, b) => a.booked_on.localeCompare(b.booked_on) || String(a.created_at).localeCompare(String(b.created_at)))
-    .map((w) => ({ data: w.booked_on, kwota: w.amount_gr, najemId: w.rental_id ?? null }));
+    .map((w) => ({ data: w.booked_on, kwota: w.amount_gr, najemId: w.rental_id ?? null,
+      okres: w.for_month ? new Set(zaMiesiac(pozycje, w)) : null }));
   if (saldoOtwarcia > 0) ruchy.unshift({ data: dataStart, kwota: saldoOtwarcia });
 
   let nadwyzka = 0;   // wpłacone, a jeszcze niczego nie pokrywa (brak dalszych należności)
   for (const r of ruchy) {
     if (r.kwota >= 0) {
       let zostalo = r.kwota;
-      const kolejnosc = r.najemId && pozycje.some((p) => p.najemId === r.najemId)
-        ? [...pozycje.filter((p) => p.najemId === r.najemId), ...pozycje.filter((p) => p.najemId !== r.najemId)]
-        : pozycje;
+      // Najpierw wskazany miesiąc, potem wskazana jednostka, potem reszta – w każdej grupie od najstarszej.
+      const grupa = (p) => (r.okres?.has(p) ? 0 : r.najemId && p.najemId === r.najemId ? 1 : 2);
+      const kolejnosc = r.okres?.size || r.najemId ? [0, 1, 2].flatMap((g) => pozycje.filter((p) => grupa(p) === g)) : pozycje;
       for (const p of kolejnosc) {
         if (!zostalo) break;
         const brak = p.kwotaGr - p.zaplaconoGr;
@@ -98,7 +126,7 @@ export function rozliczKlienta({ naleznosci, wplaty, saldoOtwarcia = 0, dataStar
     dniPoTerminie,
     dluznik: zalegloscGr > 0 && dniPoTerminie > tolerancja,
     oplaconeDo,
-    ostatniaWplata: wplaty.reduce((m, w) => (w.amount_gr > 0 && (!m || w.booked_on > m) ? w.booked_on : m), null),
+    ostatniaWplata: wplaty.reduce((m, w) => (w.amount_gr > 0 && w.booked_on <= dzis && (!m || w.booked_on > m) ? w.booked_on : m), null),
   };
 }
 
@@ -141,20 +169,21 @@ export function rozliczenia(dane, { dataStart, dzis, tolerancja = 0, rozliczoneD
 // Kartoteka rozrachunków (8.5)
 // ---------------------------------------------------------------------
 
-const OPIS_WPLATY = { przelew: 'Wpłata przelewem', gotowka: 'Wpłata gotówką', kaucja: 'Pokrycie z kaucji' };
+const OPIS_WPLATY = { przelew: 'Wpłata przelewem', gotowka: 'Wpłata gotówką', kaucja: 'Pokrycie z kaucji', blik: 'Wpłata BLIK',
+  fv: 'Wpłata za fakturę (FV)' };
 
 /**
  * Pozycje kartoteki od najstarszej: należności z terminem do dziś (Winien) i wpłaty czynszowe (Ma),
  * z saldem narastająco. Przy tej samej dacie najpierw należność, potem wpłata.
- * @returns {Array<{data, opis, winienGr, maGr, saldoGr}>}
+ * @returns {Array<{data, opis, winienGr, maGr, saldoGr, wplata?}>} wplata – wiersz payments (do odnośnika „popraw”)
  */
 export function kartoteka({ pozycje, wplaty, saldoOtwarcia = 0, dataStart, dzis, rozliczoneDo = null }) {
   const wiersze = [];
+  wplaty = wplaty.filter((w) => wplataLiczySie(w, { pozycje, rozliczoneDo, dataStart, dzis }));
   if (rozliczoneDo != null) {
     // Wszystko do rozliczoneDo uznane za uregulowane: jeden wiersz zamiast należności i wpłat sprzed tej daty.
     if (rozliczoneDo >= dataStart) saldoOtwarcia = 0;
     pozycje = pozycje.filter((p) => !p.rozliczone);
-    wplaty = wplaty.filter((w) => w.booked_on > rozliczoneDo);
     wiersze.push({ data: rozliczoneDo, kolej: 0, opis: `Rozliczone do ${rozliczoneDo.slice(8, 10)}.${rozliczoneDo.slice(5, 7)}.${rozliczoneDo.slice(0, 4)}`,
       winienGr: 0, maGr: 0 });
   }
@@ -170,11 +199,11 @@ export function kartoteka({ pozycje, wplaty, saldoOtwarcia = 0, dataStart, dzis,
     wiersze.push({ data: p.termin, kolej: 1, opis: `Należność ${p.kod} za ${okres}${zmiana}`, winienGr: p.kwotaGr, maGr: 0 });
   }
   for (const w of wplaty) {
-    if (w.booked_on > dzis) continue;
     const rodzaj = w.amount_gr < 0 ? 'Zwrot nadpłaty' : OPIS_WPLATY[w.method] ?? 'Wpłata';
     const kod = w.rental_id ? pozycje.find((p) => p.najemId === w.rental_id)?.kod : null;
-    const opis = kod ? `${rodzaj} za ${kod}` : rodzaj;
-    wiersze.push({ data: w.booked_on, kolej: 2, opis: w.title ? `${opis} · ${w.title}` : opis,
+    const za = [kod, w.for_month ? `${w.for_month.slice(5, 7)}.${w.for_month.slice(0, 4)}` : null].filter(Boolean).join(', ');
+    const opis = za ? `${rodzaj} za ${za}` : rodzaj;
+    wiersze.push({ data: w.booked_on, kolej: 2, wplata: w, opis: w.title ? `${opis} · ${w.title}` : opis,
       winienGr: w.amount_gr < 0 ? -w.amount_gr : 0, maGr: w.amount_gr > 0 ? w.amount_gr : 0 });
   }
   wiersze.sort((a, b) => a.data.localeCompare(b.data) || a.kolej - b.kolej);
@@ -191,10 +220,8 @@ export function kartoteka({ pozycje, wplaty, saldoOtwarcia = 0, dataStart, dzis,
  * @param {{ pozycje: Array, wplaty: Array, saldoOtwarcia?: number, dzis: string }} p pozycje = rozliczKlienta().pozycje
  */
 export function rozbicieSalda({ pozycje, wplaty, saldoOtwarcia = 0, dzis, rozliczoneDo = null, dataStart = null }) {
-  if (rozliczoneDo != null) {
-    if (!dataStart || rozliczoneDo >= dataStart) saldoOtwarcia = 0;
-    wplaty = wplaty.filter((w) => w.booked_on > rozliczoneDo);
-  }
+  if (rozliczoneDo != null && (!dataStart || rozliczoneDo >= dataStart)) saldoOtwarcia = 0;
+  wplaty = wplaty.filter((w) => wplataLiczySie(w, { pozycje, rozliczoneDo, dataStart, dzis }));
   const wymagalne = pozycje.filter((p) => !p.otwarcie && !p.rozliczone && p.termin <= dzis);
   const jednostki = new Map();
   for (const p of wymagalne) {

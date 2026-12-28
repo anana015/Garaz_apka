@@ -6,7 +6,7 @@ import * as db from './db.js';
 import { doPrzypisania, scalDane } from './dane.js';
 import { wartosciFormularza } from './formularz.js';
 import { ikona, toast, toastZAkcja } from './ui.js';
-import { dzisiaj, esc } from './utils.js';
+import { dzisiaj, esc, kluczMiesiaca } from './utils.js';
 
 import pulpit from './views/pulpit.js';
 import wplaty from './views/wplaty.js';
@@ -29,6 +29,7 @@ import kreator from './views/kreator.js';
 import promocjaBoxow from './views/promocjaBoxow.js';
 import { instaluj as instalujWyborKlienta } from './wyborKlienta.js';
 import { biezacyKreator, powrotDoKreatora, ustawKreator } from './kreator.js';
+import { nowaHistoria, poprzedni, poZapisie, przejdz, wczytajHistorie, zapamietaj, zapiszHistorie } from './historia.js';
 import logowanie from './views/logowanie.js';
 
 // najmy: formularze najmu (nowy, stawka, koniec, korekta, podwyżka) – bez własnej zakładki.
@@ -86,7 +87,7 @@ function cofnij(tekst, usuniete) {
 }
 
 /** Kontekst przekazywany do akcji widoków. */
-const ctx = { state, render, toast, cofnij, db, odswiez: wczytajDane, nawiguj, scal };
+const ctx = { state, render, toast, cofnij, db, odswiez: wczytajDane, nawiguj, wroc, scal };
 
 // ---------------------------------------------------------------------
 // Router
@@ -112,25 +113,71 @@ function zKreatora(sciezka) {
   return powrotDoKreatora(k, sciezka) ?? sciezka;
 }
 
+/** Historia ekranów (js/historia.js) i zamiar bieżącego przejścia: zastąpienie ekranu, wejście z paska zakładek. */
+let historia = nowaHistoria('');
+let przejscie = {};
+
+/** Przejście na inny ekran. Z formularza (po zapisie) nowy ekran zastępuje formularz – „wstecz” do niego nie wraca. */
 function nawiguj(sciezka) {
   const cel = `#/${zKreatora(sciezka)}`;
   if (location.hash === cel) {
     state.ui.form = null;   // ten sam adres nie wywoła hashchange – formularz zaczyna od nowa ręcznie
     render();
-  } else location.hash = cel;
+  } else if (state.ui.form) zastapEkran(cel);
+  else location.hash = cel;
+}
+
+function zastapEkran(cel) {
+  const jak = poZapisie(historia, cel);
+  if (jak === 'zastap') {
+    przejscie = { zastap: true };
+    location.replace(cel);
+    return;
+  }
+  przejscie = jak === 'wroc' ? {} : { potem: cel };
+  history.back();
+}
+
+/** Po zapisie formularza otwieranego z różnych miejsc: poprzedni ekran, a gdy go nie ma – sciezka. */
+function wroc(sciezka) {
+  const kreator = zKreatora(sciezka);
+  const p = poprzedni(historia);
+  if (kreator !== sciezka || !p || p.formularz) nawiguj(sciezka);
+  else history.back();
+}
+
+/** Nowy adres w historii ekranów. Zwraca wpis, do którego się wróciło, albo null (nowy ekran). */
+function zapiszPrzejscie() {
+  const { zastap = false, korzen = false } = przejscie;
+  przejscie = {};
+  historia = zapamietaj(historia, { y: window.scrollY, edycja: state.ui.edycja });
+  const w = przejdz(historia, { adres: location.hash, nrWpisu: history.state?.najemNr ?? null, zastap, korzen });
+  historia = w.historia;
+  if (!w.powrot) history.replaceState({ najemNr: historia.nr }, '');
+  return w.powrot ? historia.lista[historia.nr] : null;
 }
 
 function poZmianieAdresu() {
   menuPlus(false);
   const zmiana = location.hash !== state.ui.adres;
+  const { potem } = przejscie;
+  const wpis = zmiana ? zapiszPrzejscie() : null;
+  if (potem && potem !== location.hash) {
+    przejscie = { zastap: true };
+    location.replace(potem);   // ten sam ekran z innym zapytaniem, np. karta klienta po dodaniu najmu
+    state.ui.adres = null;
+    return;
+  }
   Object.assign(state.ui, czytajAdres(), { adres: location.hash });
   if (zmiana) {
-    state.ui.form = null;      // formularz zaczyna od nowa po każdym wejściu
-    state.ui.edycja = false;   // tryb edycji dotyczy jednego ekranu
+    state.ui.form = null;                             // formularz zaczyna od nowa po każdym wejściu
+    state.ui.edycja = Boolean(wpis?.edycja);          // tryb edycji dotyczy jednego ekranu; po powrocie taki jak był
+    // Miesiąc spoza listy (np. przyszły, wybrany w Wpłatach) nie przechodzi na inne ekrany.
+    if (state.ui.ekran !== 'wplaty' && state.ui.miesiac > kluczMiesiaca(dzisiaj())) state.ui.miesiac = kluczMiesiaca(dzisiaj());
   }
   render();
   if (zmiana) {
-    window.scrollTo(0, 0);
+    window.scrollTo(0, wpis?.y ?? 0);
     // Czytnik ekranu ogłasza nowy ekran – chyba że widok sam ustawił fokus w polu (np. wyszukiwarka).
     if (!document.activeElement?.matches?.('#widok input')) $('tytul').focus({ preventScroll: true });
   }
@@ -180,7 +227,10 @@ function renderPowloka(widok) {
     licznik.innerHTML = n ? `${n}<span class="sr-only"> ${l[id].opis}</span>` : '';
   }
   // Ekrany Import i Ustawienia oraz szczegóły mają „‹ [ekran nadrzędny]” (12.1)
-  const wstecz = widok.wstecz?.(state) ?? (naZakladce || widok.zakladka ? null : { href: '#/pulpit', tekst: 'Pulpit' });
+  // Strzałka prowadzi do poprzedniego ekranu; bez historii (odświeżenie, link) – do ekranu nadrzędnego.
+  const poprz = poprzedni(historia);
+  const wstecz = poprz ? { href: poprz.adres, tekst: poprz.tytul ?? 'Wstecz' }
+    : widok.wstecz?.(state) ?? (naZakladce || widok.zakladka ? null : { href: '#/pulpit', tekst: 'Pulpit' });
   $('wstecz').hidden = !wstecz;
   if (wstecz) {
     $('wstecz').href = wstecz.href;
@@ -188,6 +238,7 @@ function renderPowloka(widok) {
   }
   const tytul = widok.tytul(state);
   $('tytul').textContent = tytul;
+  if (!state.ladowanie) historia = zapamietaj(historia, { tytul });
   document.title = `${tytul} · Najem magazynów`;
 }
 
@@ -261,6 +312,8 @@ export function render() {
   // Przycisk „+” tylko na ekranach bez formularza (nie zasłania „Zapisz”) i bez podglądu danych z kopii.
   const formularz = Boolean(main.querySelector('form[data-formularz]'));
   $('szybkie').hidden = formularz || state.ladowanie;
+  historia = zapamietaj(historia, { formularz });
+  zapiszHistorie(historia);
   if (formularz) menuPlus(false);
 }
 
@@ -301,7 +354,7 @@ const AKCJE_WSPOLNE = {
   /** Koniec pracy z kreatorem: znika pasek „Wróć do kreatora”; data-href – dokąd przejść. */
   'zakoncz-kreator'(el) {
     ustawKreator(null);
-    if (el.dataset.href) location.hash = el.dataset.href;
+    if (el.dataset.href) zastapEkran(el.dataset.href);
     else render();
   },
   /** „Usuń” przy wybranym pliku w formularzu (formularz.plik). */
@@ -324,6 +377,15 @@ function poKliknieciu(ev) {
     return;
   }
   if (!ev.target.closest('#menu-plus')) menuPlus(false);
+  // Strzałka „‹”, „Anuluj” i linki do poprzedniego ekranu cofają (z przewinięciem i trybem edycji), a nie otwierają go od nowa.
+  const link = ev.target.closest('a[href^="#/"]');
+  const poprz = poprzedni(historia);
+  if (link && poprz && !link.dataset.zakladka && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey
+    && (link.id === 'wstecz' || link.classList.contains('link-anuluj') || link.getAttribute('href') === poprz.adres)) {
+    ev.preventDefault();
+    history.back();
+    return;
+  }
   // Klik w zakładkę: zamyka szczegóły, czyści filtr i wyszukiwanie, przewija na górę (12.1)
   const zakladka = ev.target.closest('[data-zakladka]');
   if (zakladka) {
@@ -336,7 +398,7 @@ function poKliknieciu(ev) {
       ev.preventDefault();
       render();
       window.scrollTo(0, 0);
-    }
+    } else przejscie = { korzen: true };   // zakładka zaczyna nową ścieżkę – bez strzałki do poprzedniej
     return;
   }
   const el = ev.target.closest('[data-akcja]');
@@ -386,7 +448,39 @@ function poZmianie(ev) {
   const poprzednie = f.wartosci;
   f.wartosci = wartosciFormularza(form);
   widok.przyZmianie?.[form.dataset.formularz]?.(el.name, f, state, poprzednie);
+  odlozRender();
+}
+
+/**
+ * Przerysowanie po zmianie pola dopiero, gdy skończy się dotknięcie albo naciśnięcie klawisza (0.28.0). Zmiana pola zgłasza
+ * się w trakcie dotykania następnego elementu – przerysowanie w tym momencie podmieniało ten element i dotknięcie
+ * przepadało (trzeba było dotknąć drugi raz, np. „Zapisz” albo kolejne pole).
+ */
+let wcisniete = false;
+let doPrzerysowania = false;
+let zegarWcisniecia = null;
+function przerysujOdlozone() {
+  if (!doPrzerysowania || wcisniete) return;
+  doPrzerysowania = false;
   render();
+}
+function odlozRender() {
+  doPrzerysowania = true;
+  if (!wcisniete) setTimeout(przerysujOdlozone, 0);
+}
+function puszczone() {
+  clearTimeout(zegarWcisniecia);
+  wcisniete = false;
+  przerysujOdlozone();
+}
+function poWcisnieciu(ev) {
+  if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== 'Tab') return;
+  wcisniete = true;
+  clearTimeout(zegarWcisniecia);
+  zegarWcisniecia = setTimeout(puszczone, 500);   // lista rozwijana albo okno systemowe potrafi połknąć puszczenie
+}
+function poPuszczeniu() {
+  if (wcisniete) setTimeout(puszczone, 30);   // najpierw kliknięcie, potem przerysowanie
 }
 
 function poWyslaniu(ev) {
@@ -459,6 +553,8 @@ async function poZmianieSesji(sesja) {
   if (!user) {
     if (state.faza === 'logowanie') return;   // nie kasuj wpisywanego formularza
     db.wyczyscLokalnie();                      // wylogowanie: dane klientów nie zostają na urządzeniu
+    historia = nowaHistoria(location.hash);
+    zapiszHistorie(null);
     state.uzytkownik = null;
     state.zKopii = null;
     ustawDane(pusteDane());
@@ -483,6 +579,10 @@ async function start() {
   document.addEventListener('change', poZmianie);
   document.addEventListener('submit', poWyslaniu);
   document.addEventListener('keydown', poKlawiszu);
+  document.addEventListener('mousedown', poWcisnieciu, true);
+  document.addEventListener('keydown', poWcisnieciu, true);
+  document.addEventListener('mouseup', poPuszczeniu, true);
+  document.addEventListener('keyup', poPuszczeniu, true);
   instalujWyborKlienta();
   window.addEventListener('hashchange', poZmianieAdresu);
   window.addEventListener('online', () => {
@@ -491,6 +591,14 @@ async function start() {
     else render();
   });
   window.addEventListener('offline', () => { state.offline = true; render(); });
+
+  // Po odświeżeniu strony historia ekranów wraca z sessionStorage, jeśli zgadza się z historią przeglądarki.
+  if (!location.hash) history.replaceState(null, '', '#/pulpit');
+  history.scrollRestoration = 'manual';
+  const zapisana = wczytajHistorie();
+  const nrWpisu = history.state?.najemNr;
+  historia = zapisana?.lista[nrWpisu]?.adres === location.hash ? { ...zapisana, nr: nrWpisu } : nowaHistoria(location.hash);
+  history.replaceState({ najemNr: historia.nr }, '');
 
   Object.assign(state.ui, czytajAdres(), { adres: location.hash });
   rejestrujServiceWorker();

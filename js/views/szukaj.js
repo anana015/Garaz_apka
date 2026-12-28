@@ -5,6 +5,7 @@ import { biezacyNajem, opisPlatnosci } from '../dane.js';
 import { szukajWszedzie } from '../szukaj.js';
 import { esc, dzisiaj, formatData, formatZl, odmiana } from '../utils.js';
 import { TYPY_JEDNOSTEK } from '../config.js';
+import { wierszWplaty } from './wspolne.js';
 
 const CELE = {
   notatka: { tytul: 'Notatka lub zadanie – wybierz klienta', href: (id) => `#/klienci/${id}/notatka` },
@@ -58,17 +59,7 @@ export default {
       </a></li>`;
     });
 
-    const wplaty = sekcja(`Wpłaty (${w.wplaty.length}${w.wplaty.length === 20 ? '+' : ''})`, w.wplaty, (p) => {
-      const klient = p.client_id ? s.indeksy.klienci.get(p.client_id) : null;
-      const href = !p.client_id && p.kind === 'czynsz' && p.method === 'przelew'
-        ? `#/wplaty/${encodeURIComponent(p.id)}/przypisz` : klient ? `#/klienci/${encodeURIComponent(klient.id)}` : '#/wplaty';
-      return `<li><a class="wiersz" href="${href}">
-        <div class="glowna"><strong>${esc(klient?.name ?? p.counterparty ?? 'bez nadawcy')}</strong>
-          <span>${formatData(p.booked_on)} · ${esc(p.title ?? (p.method === 'gotowka' ? 'gotówka' : ''))}</span></div>
-        <div class="prawa"><div class="kwota">${formatZl(p.amount_gr)}</div>
-          ${!p.client_id && p.kind === 'czynsz' ? '<div class="maly"><span class="status czesciowo">do przypisania</span></div>' : ''}</div>
-      </a></li>`;
-    });
+    const wplaty = sekcja(`Wpłaty (${w.wplaty.length}${w.wplaty.length === 20 ? '+' : ''})`, w.wplaty, (p) => wierszWplaty(s, p));
 
     return `${pole}<p class="wyciszony maly" role="status">${odmiana(w.razem, ['wynik', 'wyniki', 'wyników'])}</p>
       <div class="siatka">${klienci}${jednostki}${wplaty}</div>`;

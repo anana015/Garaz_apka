@@ -3,7 +3,7 @@
 // #/klienci/<id>/notatka[?rodzaj=obietnica], #/klienci/<id>/kaucja (dodanie kaucji),
 // #/klienci/<id>/wypowiedzenie, #/klienci/<id>/umowa[?najem=<id>] (umowa do podpisania z wzoru – views/umowy.js). Tryb „Edytuj” na karcie = zwarte „Ustawienia klienta” z rozwijanymi grupami.
 
-import { najemTrwa, najemZakonczony, opisPlatnosci, stawkaNaDzien } from '../dane.js';
+import { adresWplaty, naKonto, najemTrwa, najemZakonczony, opisPlatnosci, stawkaNaDzien } from '../dane.js';
 import {
   formularz, maBledy, obszar, opcje, pole, przelacznik, stanFormularza, wartosciFormularza, wybor, zapisz,
 } from '../formularz.js';
@@ -18,7 +18,7 @@ import { grupa, grupaNajmu, menu, pozycja } from './edycja.js';
 import { akcjeAnulowania } from './edycja.js';
 import { promocjaNajmu } from '../promocje.js';
 import { koniecUmowy } from './jednostki.js';
-import { listaMiesiecy, pokazTerminowosc, rozliczeniaKlientow, ukladKarty, ustawienia } from './wspolne.js';
+import { listaMiesiecy, pokazTerminowosc, rozliczeniaKlientow, ukladKarty, ustawienia, wierszWplaty } from './wspolne.js';
 import { naleznosciNajmu } from '../okresy.js';
 import { PROGI_TERMINOWOSCI, bezKaucji } from '../config.js';
 import { doCsv } from '../csv.js';
@@ -69,7 +69,7 @@ export function przelewNaInneKonto(s, klient, dzien = dzisiaj()) {
   if (!ustalone.size) return null;
   const od = dodajMiesiace(dzien, -4);
   const wplata = s.dane.payments
-    .filter((w) => w.client_id === klient.id && w.kind === 'czynsz' && w.method === 'przelew' && w.amount_gr > 0
+    .filter((w) => w.client_id === klient.id && w.kind === 'czynsz' && naKonto(w.method) && w.amount_gr > 0
       && w.bank_account_id && w.booked_on >= od && !ustalone.has(w.bank_account_id))
     .sort((a, b) => b.booked_on.localeCompare(a.booked_on))[0];
   if (!wplata) return null;
@@ -212,8 +212,8 @@ function kwotyWMiesiacach(s, n, stawki, dzien) {
   if (!widoczne.length) return '';
   const id = encodeURIComponent(n.id);
   return `<details class="historia-stawek"><summary>Kwoty w miesiącach</summary>
-    ${listaMiesiecy(widoczne, { link: (x) => `#/najmy/${id}/korekta?okres=${x.poczatek}` })}
-    <p class="podpowiedz">„zmień” – inna kwota tylko w tym miesiącu (np. obniżka). Cofnąć można na tym samym ekranie.</p></details>`;
+    ${listaMiesiecy(widoczne)}
+    <p><a class="przycisk drugi maly" href="#/najmy/${id}/kwoty">Zmień kwoty</a></p></details>`;
 }
 
 function wierszNajmu(s, n, dzien) {
@@ -244,7 +244,7 @@ function wierszNajmu(s, n, dzien) {
         <span class="zawijaj">${szczegoly}</span>
         ${wypowiedzenie}
         ${trwa && (n.notice_end_on || n.end_on) ? `<span><a class="maly" href="#/kreator/koniec/${id}">Zakończenie krok po kroku ›</a></span>` : ''}
-        <span class="zawijaj">płaci: ${esc(platnosc)}${edycja && trwa && platnosc.endsWith('nieustalone')
+        <span class="zawijaj">płaci: ${esc(platnosc)}${n.pay_method === 'fv' ? ' (kwoty brutto)' : ''}${edycja && trwa && platnosc.endsWith('nieustalone')
     ? ` <a class="maly" href="#/najmy/${id}/platnosc">ustal</a>` : ''}</span>
         ${promo ? `<span class="znacznik promocja">${promo.do ? `promocja do ${formatData(promo.do)}` : 'promocja'}</span>` : ''}
         ${j?.has_power ? '<span class="znacznik prad">prąd – rozliczenie co kwartał</span>' : ''}
@@ -258,9 +258,8 @@ function wierszNajmu(s, n, dzien) {
     ${kwotyWMiesiacach(s, n, stawki, dzien)}
     ${edycja ? `<div class="akcje-wiersza">
       <a href="#/najmy/${id}/stawka">Zmień stawkę</a>
-      <a href="#/najmy/${id}/promocja">Promocja</a>
-      <a href="#/najmy/${id}/korekta?tryb=kwota">Zmień kwotę 1. miesiąca</a>
-      <a href="#/najmy/${id}/korekta">Zmień kwotę miesiąca</a>
+      <a href="#/najmy/${id}/promocja">Promocja i dni gratis</a>
+      <a href="#/najmy/${id}/kwoty">Zmień kwoty miesięcy</a>
       <a href="#/najmy/${id}/platnosc">Gdzie płaci</a>
       ${trwa ? `<a href="#/najmy/${id}/koniec">Zakończ najem</a>` : ''}
       ${trwa ? `<a href="#/kreator/koniec/${id}">Zakończenie krok po kroku</a>` : ''}
@@ -479,11 +478,26 @@ function sekcjaKartoteki(s, klient, r) {
         <th scope="col" class="kwota">Ma</th><th scope="col" class="kwota">Saldo</th></tr></thead>
       <tbody>
         ${przed != null ? `<tr><td></td><td class="wyciszony">Saldo na początek ${rok}</td><td></td><td></td><td class="kwota">${saldoTekst(przed)}</td></tr>` : ''}
-        ${wRoku.map((w) => `<tr><td class="mono">${formatData(w.data)}</td><td>${esc(w.opis)}</td>
+        ${wRoku.map((w) => `<tr><td class="mono">${formatData(w.data)}</td><td>${esc(w.opis)}${
+    w.wplata ? ` <a class="maly" href="${adresWplaty(w.wplata)}" aria-label="Popraw wpłatę z ${formatData(w.data)}">popraw</a>` : ''}</td>
           <td class="kwota">${kwotaLubNic(w.winienGr)}</td><td class="kwota">${kwotaLubNic(w.maGr)}</td>
           <td class="kwota">${saldoTekst(w.saldoGr)}</td></tr>`).join('')}
       </tbody></table></div>
     <button type="button" class="link-btn" data-akcja="csv-kartoteki" data-rok="${rok}">Pobierz CSV (${rok})</button>`;
+}
+
+const WPLATY_NA_KARCIE = 6;
+
+/** Karta „Wpłaty” (0.28.0): wszystkie wpłaty klienta od najnowszej – także spoza salda (okres rozliczony, zaplanowane). */
+function sekcjaWplat(s, klient) {
+  const wplaty = s.dane.payments.filter((w) => w.client_id === klient.id)
+    .sort((a, b) => b.booked_on.localeCompare(a.booked_on) || String(b.created_at).localeCompare(String(a.created_at)));
+  if (!wplaty.length) return '<p class="wyciszony">Brak wpłat.</p>';
+  const lista = (w) => `<ul class="lista">${w.map((x) => wierszWplaty(s, x, { naKarcie: true })).join('')}</ul>`;
+  const starsze = wplaty.slice(WPLATY_NA_KARCIE);
+  return `${lista(wplaty.slice(0, WPLATY_NA_KARCIE))}
+    ${starsze.length ? `<details class="wiecej-danych"><summary>Starsze (${starsze.length})</summary>${lista(starsze)}</details>` : ''}
+    <p class="podpowiedz">Dotknij wpłaty, żeby ją poprawić.</p>`;
 }
 
 const STANY_MIESIECY = {
@@ -626,6 +640,7 @@ function karta(s, klient) {
   // Karty w kolejności z Ustawień → Karta klienta (ukladKarty); pusta karta (np. bez bram) – ''.
   const karty = {
     saldo: () => `<section class="karta" aria-labelledby="k-saldo"><h2 id="k-saldo">Saldo</h2>${ostrzezenieKonta(s, klient, dzien)}${saldo(s, klient, r, najmy, dzien)}</section>`,
+    wplaty: () => `<section class="karta" aria-labelledby="k-wplaty"><h2 id="k-wplaty">Wpłaty</h2>${sekcjaWplat(s, klient)}</section>`,
     notatki: () => `<section class="karta" aria-labelledby="k-notatki"><h2 id="k-notatki">Notatki i historia kontaktu</h2>
         ${sekcjaNotatek(s, klient)}</section>`,
     najmy: () => `<section class="karta" aria-labelledby="k-najmy"><h2 id="k-najmy">Najmy</h2>
@@ -680,7 +695,8 @@ function ustawieniaKlienta(s, klient, { najmy, umowy, kontakt, r, dzien }) {
   const platnicyKlienta = s.dane.payers.filter((p) => p.client_id === klient.id).length;
 
   return `
-    <div class="pasek-akcji">${przyciskEdycji(s)}</div>
+    <div class="pasek-akcji">${przyciskEdycji(s)}
+      ${przycisk({ tekst: 'Dodaj wpłatę', href: `#/wplaty/gotowka?klient=${id}`, ikona: 'plus', drugi: true })}</div>
     ${klient.archived ? '<p class="baner">Klient jest zarchiwizowany.</p>' : ''}
     <section class="karta ustawienia-klienta" aria-labelledby="k-ustawienia">
       <h2 id="k-ustawienia">Ustawienia klienta</h2>
@@ -834,7 +850,7 @@ export default {
   wstecz(s) {
     const { parametr, akcja } = s.ui;
     if (!parametr) return null;
-    if (['edycja', 'notatka', 'wypowiedzenie', 'kaucja', 'umowa', 'przypomnienie'].includes(akcja)) return { href: `#/klienci/${encodeURIComponent(parametr)}`, tekst: s.indeksy.klienci.get(parametr)?.name ?? 'Klient' };
+    if (['edycja', 'notatka', 'wypowiedzenie', 'kaucja', 'umowa', 'przypomnienie', 'saldo'].includes(akcja)) return { href: `#/klienci/${encodeURIComponent(parametr)}`, tekst: s.indeksy.klienci.get(parametr)?.name ?? 'Klient' };
     if (parametr === 'nowy' && s.ui.zapytanie.dalej === 'najem') return { href: '#/najmy/nowy', tekst: 'Nowy najem' };
     return { href: '#/klienci', tekst: 'Klienci' };
   },
@@ -867,7 +883,7 @@ export default {
         s.dane = { ...s.dane, deposits: s.dane.deposits.filter((d) => d.id !== wpis.id) };
         ctx.scal({});
         ctx.cofnij(`Usunięto wpis kaucji ${formatZl(wpis.amount_gr)}`, [{ tabela: 'deposits', wiersz: wpis }]);
-        ctx.nawiguj(`klienci/${encodeURIComponent(klient.id)}`);
+        ctx.wroc(`klienci/${encodeURIComponent(klient.id)}`);
       });
     },
     /** Cofnięcie wypowiedzenia (tryb edycji). Zadanie na liście zostaje – można je odhaczyć albo usunąć. */
@@ -1010,7 +1026,7 @@ export default {
       await zapisz(ctx, async () => {
         ctx.scal({ deposits: [wpis ? await ctx.db.zmien('deposits', wpis.id, wiersz) : await ctx.db.wstaw('deposits', wiersz)] });
         ctx.toast(wpis ? 'Zapisano zmiany kaucji' : `Zapisano kaucję ${formatZl(wiersz.amount_gr)}`);
-        ctx.nawiguj(`klienci/${encodeURIComponent(klient.id)}`);
+        ctx.wroc(`klienci/${encodeURIComponent(klient.id)}`);
       });
     },
 
@@ -1032,7 +1048,7 @@ export default {
         });
         ctx.scal({ rentals: najmy, client_notes: [zadanie] });
         ctx.toast(`Wypowiedzenie ${kody} – koniec ${formatData(zmiany.notice_end_on)}, dodano zadanie`);
-        ctx.nawiguj(`klienci/${encodeURIComponent(klient.id)}`);
+        ctx.wroc(`klienci/${encodeURIComponent(klient.id)}`);
       });
     },
 
@@ -1062,7 +1078,7 @@ export default {
         const n = await ctx.db.wstaw('client_notes', { client_id: klientId, kind, body, promised_on, promised_gr, task_owner });
         ctx.scal({ client_notes: [n] });
         ctx.toast(promised_on ? 'Zapisano zadanie' : 'Zapisano notatkę');
-        ctx.nawiguj(`klienci/${encodeURIComponent(klientId)}`);
+        ctx.wroc(`klienci/${encodeURIComponent(klientId)}`);
       });
     },
 
@@ -1081,7 +1097,8 @@ export default {
         const id = encodeURIComponent(zapisany.id);
         if (!k && dalej === 'najem') {
           ctx.nawiguj(`najmy/nowy?klient=${id}${jednostka ? `&jednostka=${encodeURIComponent(jednostka)}` : ''}`);
-        } else ctx.nawiguj(`klienci/${id}`);
+        } else if (k) ctx.wroc(`klienci/${id}`);
+        else ctx.nawiguj(`klienci/${id}`);
       });
     },
   },

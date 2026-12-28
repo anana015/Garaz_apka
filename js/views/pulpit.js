@@ -7,7 +7,7 @@ import { nazwaKategorii, zyskZakresu } from '../koszty.js';
 import { daneGrupy, datyKwartalu, etykietaKwartalu, GRUPY_RYCZALTU, kwartalDaty, progRoku, zestawienieRoku } from '../podatek.js';
 import { pustyStan } from '../ui.js';
 import { esc, dzisiaj, etykietaMiesiaca, formatZl, formatData, kluczMiesiaca, MIESIACE_W, odmiana, porownajKody, roznicaDni } from '../utils.js';
-import { opisProgu, rozliczeniaKlientow, ustawienia, wyborMiesiaca, pokazWybranyMiesiac } from './wspolne.js';
+import { daneDoDzis, opisProgu, rozliczeniaKlientow, saFaktury, ustawienia, wyborMiesiaca, pokazWybranyMiesiac } from './wspolne.js';
 
 const LICZBA_DLUZNIKOW = 5;
 
@@ -49,11 +49,12 @@ function policz(s) {
   brakujace.sort((a, b) => a.termin.localeCompare(b.termin) || b.kwotaGr - a.kwotaGr);
   dluznicy.sort((a, b) => b.r.zalegloscGr - a.r.zalegloscGr);
 
-  const wplynelo = s.dane.payments
-    .filter((w) => ['czynsz', 'przychod_inny'].includes(w.kind) && kluczMiesiaca(w.booked_on) === m)
-    .reduce((x, w) => x + w.amount_gr, 0);
+  const wMiesiacu = daneDoDzis(s).payments
+    .filter((w) => ['czynsz', 'przychod_inny'].includes(w.kind) && kluczMiesiaca(w.booked_on) === m);
+  const wplynelo = wMiesiacu.reduce((x, w) => x + w.amount_gr, 0);
+  const fvGr = wMiesiacu.filter((w) => w.method === 'fv').reduce((x, w) => x + w.amount_gr, 0);
 
-  return { dzis, naleznoGr, najmyMiesiaca: najmyMiesiaca.size, brakujace, zaleglosciGr, dluznicy, wplynelo };
+  return { dzis, naleznoGr, najmyMiesiaca: najmyMiesiaca.size, brakujace, zaleglosciGr, dluznicy, wplynelo, fvGr };
 }
 
 function listaBrakujacych(b, dzis) {
@@ -146,8 +147,8 @@ function kartaZysku(s, dzis) {
   const [y, mm] = m.split('-').map(Number);
   const koniec = `${m}-${String(new Date(Date.UTC(y, mm, 0)).getUTCDate()).padStart(2, '0')}`;
   const doDnia = koniec < dzis ? koniec : dzis;
-  const miesiac = zyskZakresu(s.dane, { od: `${m}-01`, do: doDnia, ustawienia: u });
-  const rok = zyskZakresu(s.dane, { od: `${y}-01-01`, do: doDnia, ustawienia: u });
+  const miesiac = zyskZakresu(daneDoDzis(s), { od: `${m}-01`, do: doDnia, ustawienia: u });
+  const rok = zyskZakresu(daneDoDzis(s), { od: `${y}-01-01`, do: doDnia, ustawienia: u });
   const zl = (gr) => formatZl(gr, { grosze: false });
   const kwotaZysku = (gr) => (gr < 0 ? `<span class="status zalega">${zl(gr)}</span>` : zl(gr));
   const kategorie = miesiac.wgKategorii.length
@@ -155,9 +156,12 @@ function kartaZysku(s, dzis) {
     : '';
   return `<div class="tabela-przewijana"><table class="tabela">
       <thead><tr><th scope="col"></th><th scope="col" class="kwota">${esc(etykietaMiesiaca(m))}</th>
-        <th scope="col" class="kwota">Od początku ${y}</th></tr></thead>
+        <th scope="col" class="kwota">Od początku<br>${y}</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Przychód</th><td class="kwota">${zl(miesiac.przychodGr)}</td><td class="kwota">${zl(rok.przychodGr)}</td></tr>
+        ${saFaktury(s) ? `<tr><th scope="row">Najem (bez faktur)</th><td class="kwota">${zl(miesiac.przychodGr - miesiac.fvGr)}</td>
+          <td class="kwota">${zl(rok.przychodGr - rok.fvGr)}</td></tr>
+        <tr><th scope="row">Faktury (FV)</th><td class="kwota">${zl(miesiac.fvGr)}</td><td class="kwota">${zl(rok.fvGr)}</td></tr>`
+    : `<tr><th scope="row">Przychód</th><td class="kwota">${zl(miesiac.przychodGr)}</td><td class="kwota">${zl(rok.przychodGr)}</td></tr>`}
         <tr><th scope="row">Koszty</th><td class="kwota">− ${zl(miesiac.kosztyGr)}</td><td class="kwota">− ${zl(rok.kosztyGr)}</td></tr>
         <tr><th scope="row">Ryczałt (szac.)</th><td class="kwota">− ${zl(miesiac.ryczaltGr)}</td><td class="kwota">− ${zl(rok.ryczaltGr)}</td></tr>
         <tr><th scope="row"><strong>Zysk</strong></th><td class="kwota"><strong>${kwotaZysku(miesiac.zyskGr)}</strong></td>
@@ -175,7 +179,7 @@ function kartaRyczaltu(s, dzis) {
   const q = kwartalDaty(dzis);
   const { od } = datyKwartalu(rok, q);
   const liczniki = GRUPY_RYCZALTU.map((g) => {
-    const dane = daneGrupy(s.dane, g.id);
+    const dane = daneGrupy(daneDoDzis(s), g.id);
     const k = zestawienieRoku(dane, { rok, dzis, ustawienia: u }).kwartaly[q - 1];
     return `<h3 class="naglowek-licznika">${esc(g.nazwa)}</h3>
       <dl class="opis-pol">
@@ -209,7 +213,8 @@ export default {
       
       <div class="kafelki">
         ${kafelek('Należne', formatZl(p.naleznoGr), odmiana(p.najmyMiesiaca, ['najem', 'najmy', 'najmów']))}
-        ${kafelek('Wpłynęło', formatZl(p.wplynelo), 'przychód kasowy')}
+        ${kafelek('Wpłynęło', formatZl(p.wplynelo), saFaktury(s)
+    ? `najem ${formatZl(p.wplynelo - p.fvGr, { grosze: false })}<br>faktury ${formatZl(p.fvGr, { grosze: false })}` : 'przychód kasowy')}
         ${kafelek('Brakuje', formatZl(brakKwota), odmiana(p.brakujace.length, ['przelew', 'przelewy', 'przelewów']),
     poTerminie ? 'zalega' : '')}
         ${kafelek('Zaległości razem', formatZl(p.zaleglosciGr), odmiana(p.dluznicy.length, ['dłużnik', 'dłużników', 'dłużników']))}

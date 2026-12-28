@@ -8,7 +8,7 @@ import {
   zbudujMapowanie, zgadnijMapowanie,
 } from '../banki.js';
 import { dekoduj } from '../csv.js';
-import { najemZakonczony, ostatniaWplataNaKoncie, wplataReczna } from '../dane.js';
+import { jestMigracja020, klientNaFV, najemZakonczony, ostatniaWplataNaKoncie, wplataReczna } from '../dane.js';
 import { formularz, plik, przelacznik, stanFormularza, wartosciFormularza, wybor, zapisz } from '../formularz.js';
 import { indeksPlatnikow, rozpoznaj } from '../rozpoznanie.js';
 import { poleKlienta, zarejestruj } from '../wyborKlienta.js';
@@ -28,7 +28,7 @@ const ZNACZNIK = {
   brak: { klasa: 'wylaczona', tekst: 'brak dopasowania' },
 };
 
-/** Przelewy wpisane ręcznie łączymy z wierszem wyciągu: to samo konto i kwota, data do 5 dni różnicy. */
+/** Wpłaty wpisane ręcznie (przelew, BLIK, FV) łączymy z wierszem wyciągu: to samo konto i kwota, data do 5 dni różnicy. */
 const DNI_LACZENIA = 5;
 
 // ---------------------------------------------------------------------
@@ -41,7 +41,7 @@ function przygotuj(s, odczyt, kontoId, nazwaPliku, zrodlo = null) {
   const indeks = indeksPlatnikow(s.dane);
   const l = { razem: odczyt.wiersze.length, wyplywy: 0, duplikaty: 0, bledy: 0, polaczone: 0 };
   const nowe = [];
-  const reczne = s.dane.payments.filter((p) => p.method === 'przelew' && wplataReczna(p) && p.bank_account_id === kontoId);
+  const reczne = s.dane.payments.filter((p) => p.method !== 'gotowka' && wplataReczna(p) && p.bank_account_id === kontoId);
   const uzyte = new Set();
   const bledne = [];
   const istniejaceKoszty = new Set((s.dane.expenses ?? []).map((e) => e.dedup_key).filter(Boolean));
@@ -83,11 +83,13 @@ function wyborPliku(s, konta) {
   return formularz(f, {
     nazwa: 'wyciag',
     przycisk: 'Wczytaj',
-    uwaga: `Rozpoznaję wyciągi: ${Object.values(OBSLUGIWANE).join(', ')}. Z innego banku (np. PKO BP, Alior) wskażesz kolumny raz – zapamiętam je przy koncie.`,
+    uwaga: `Rozpoznaję wyciągi: ${Object.values(OBSLUGIWANE).join(', ')}. Z innego banku wskażesz kolumny raz – zapamiętam je przy koncie.`,
     tresc: `<h2>Wczytaj wyciąg CSV</h2>
       ${wybor(f, { nazwa: 'konto', etykieta: 'Konto', opcje: konta.map((k) => ({ wartosc: k.id, tekst: k.name })) })}
       ${plik(f, { nazwa: 'plik', etykieta: 'Plik z banku', akceptuj: '.csv,text/csv',
-        podpowiedz: 'Plik zostaje na tym urządzeniu – do bazy trafiają tylko wpływy.' })}`,
+        podpowiedz: 'Plik zostaje na tym urządzeniu – do bazy trafiają tylko zapisane wpłaty i koszty.' })}
+      ${f.brakKonta ? `<p class="baner ostrzezenie"><span>To wyciąg z banku ${esc(OBSLUGIWANE[f.brakKonta.bank])}, a takiego konta jeszcze nie ma.
+        <button type="button" class="link-btn" data-akcja="dodaj-konto">Dodaj konto ${esc(OBSLUGIWANE[f.brakKonta.bank])}</button></span></p>` : ''}`,
   });
 }
 
@@ -197,7 +199,7 @@ function podglad(s, p) {
   zarejestruj('import', klienci);
 
   const wiersze = p.nowe.map((w, i) => {
-    const z = w.reczna ? { klasa: 'ok', tekst: `wpisana ręcznie ${formatData(w.reczna.booked_on)} – połączę` }
+    const z = w.wlasny ? { klasa: 'wylaczona', tekst: 'przelew własny – pominę' } : w.reczna ? { klasa: 'ok', tekst: `wpisana ręcznie ${formatData(w.reczna.booked_on)} – połączę` }
       : ZNACZNIK[w.klientId ? w.metoda : 'brak'];
     return `<li class="wiersz-importu"><div class="wiersz">
       <div class="glowna"><strong>${esc(w.kontrahent || '—')}</strong>
@@ -207,7 +209,7 @@ function podglad(s, p) {
         <div class="maly"><span class="status ${z.klasa}">${esc(z.tekst)}</span></div></div></div>
       <div class="pola-w-rzedzie">
         ${poleKlienta({ id: `imp-k-${i}`, nazwa: `klient-${i}`, lista: 'import', klienci, wybrany: w.klientId })}
-        <div class="pole pole-wyboru"><input id="imp-p-${i}" name="pomin-${i}" type="checkbox">
+        <div class="pole pole-wyboru"><input id="imp-p-${i}" name="pomin-${i}" type="checkbox"${w.wlasny ? ' checked' : ''}>
           <label for="imp-p-${i}">Pomiń (nie czynsz)</label></div>
       </div></li>`;
   }).join('');
@@ -243,10 +245,11 @@ function podglad(s, p) {
     <p class="podpowiedz">${p.reczne ? 'kolumny wskazane ręcznie' : esc(OBSLUGIWANE[p.bank] ?? '')} · konto <strong>${
   esc(konto?.name ?? '?')}</strong>${p.rachunek ? ` · <span class="mono">${esc(formatRachunek(p.rachunek))}</span>` : ''}${
   p.zrodlo ? ' · <button type="button" class="link-btn" data-akcja="zmien-kolumny">Zmień kolumny</button>' : ''}</p>
+    ${konto?.invoices ? '<p class="podpowiedz">Konto firmowe: wpłaty zapiszę jako <strong>FV</strong> – nie liczą się do ryczałtu ani limitu VAT.</p>' : ''}
     <div class="kafelki">
-      ${kafelek(p.nowe.length, 'nowe wpłaty')}
+      ${kafelek(p.nowe.length, 'nowe wpłaty', p.nowe.some((w) => w.wlasny) ? `w tym przelewy własne ${p.nowe.filter((w) => w.wlasny).length}` : '')}
       ${kafelek(przypisane.length, 'przypisane automatycznie', `rachunek ${zRachunku} · nazwa ${przypisane.length - zRachunku}`)}
-      ${kafelek(p.nowe.length - przypisane.length, 'do przypisania')}
+      ${kafelek(p.nowe.filter((w) => !w.klientId && !w.wlasny).length, 'do przypisania')}
       ${p.wyplywy?.length ? kafelek(p.wyplywy.length, 'wypływy', `z regułą ${p.wyplywy.filter((w) => w.regula).length}`) : ''}
       ${kafelek(p.l.duplikaty, 'duplikaty', `${p.l.wyplywy - (p.wyplywy?.length ?? 0) ? `zerowe ${p.l.wyplywy - (p.wyplywy?.length ?? 0)}` : ''}${
   p.l.polaczone ? ` · połączone z wpisanymi ręcznie ${p.l.polaczone}` : ''}`)}
@@ -307,6 +310,14 @@ export default {
   },
 
   akcje: {
+    /** Wyciąg z banku, którego konta jeszcze nie ma – formularz konta z wpisanym bankiem i numerem. */
+    'dodaj-konto'(_el, ctx) {
+      const { bank, iban } = ctx.state.ui.form?.brakKonta ?? {};
+      if (!bank) return;
+      ctx.state.ui.noweKonto = { bank, iban };
+      ctx.state.ui.form = null;
+      ctx.nawiguj('ustawienia/konto/nowe');
+    },
     'anuluj-import'(_el, ctx) {
       ctx.state.ui.wyciag = null;
       ctx.state.ui.form = null;
@@ -380,6 +391,8 @@ export default {
       }
       const konto = s.indeksy.konta.get(kontoId);
       if (konto && odczyt.bank && konto.bank !== odczyt.bank && konto.bank !== 'inny') {
+        const jest = s.dane.bank_accounts.some((k) => k.bank === odczyt.bank && !k.archived);
+        f.brakKonta = jest ? null : { bank: odczyt.bank, iban: odczyt.rachunek };
         f.bledy = { konto: `Ten plik jest z banku ${OBSLUGIWANE[odczyt.bank]}, a wybrane konto to ${BANKI[konto.bank] ?? konto.bank}.` };
         ctx.render();
         return;
@@ -433,13 +446,20 @@ export default {
       if (!p) return;
       const fd = new FormData(form);
       const importId = noweId();
+      const konto = s.indeksy.konta.get(p.kontoId);
+      const zFV = jestMigracja020(s.dane.payments);
+      // Forma: wpisana wcześniej ręcznie zostaje; konto firmowe albo klient na fakturach → FV.
+      const forma = (w, klient) => {
+        if (w.reczna) return w.reczna.method;
+        return konto?.invoices || (zFV && klient && klientNaFV(s.indeksy.najmyKlienta.get(klient), dzisiaj())) ? 'fv' : 'przelew';
+      };
       const wplaty = p.nowe.map((w, i) => {
         const pomin = fd.get(`pomin-${i}`) === 'on';
         const klient = String(fd.get(`klient-${i}`) ?? '') || null;
         const zmieniony = klient !== w.klientId;
         return {
           id: w.reczna?.id ?? noweId(), booked_on: w.data, amount_gr: w.kwotaGr, kind: pomin ? 'pominieta' : (w.reczna?.kind ?? 'czynsz'),
-          method: 'przelew', bank_account_id: p.kontoId, counterparty: w.kontrahent || null, title: w.tytul || null,
+          method: forma(w, klient), bank_account_id: p.kontoId, counterparty: w.kontrahent || null, title: w.tytul || null,
           payer_account: w.rachunekNadawcy, client_id: klient,
           match_method: klient ? (zmieniony ? 'reczne' : w.metoda) : null,
           match_confirmed: Boolean(klient) && (zmieniony || w.potwierdzone),
@@ -485,7 +505,6 @@ export default {
         }
         const zmiany = { imports: [imp], payments: zapisane };
         // Konto bez numeru rachunku: zapamiętaj numer z pliku – następnym razem konto podpowie się samo.
-        const konto = s.indeksy.konta.get(p.kontoId);
         if (konto && !konto.iban && p.rachunek && !s.dane.bank_accounts.some((k) => k.iban === p.rachunek)) {
           zmiany.bank_accounts = [await ctx.db.zmien('bank_accounts', konto.id, { iban: p.rachunek }).catch(() => konto)];
         }

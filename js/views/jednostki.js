@@ -537,7 +537,8 @@ export default {
           return;
         }
         ctx.toast(j ? `Zapisano ${zapisana.code}` : `Dodano jednostkę ${zapisana.code}`);
-        ctx.nawiguj(`jednostki/${encodeURIComponent(zapisana.id)}`);
+        if (j) ctx.wroc(`jednostki/${encodeURIComponent(zapisana.id)}`);
+        else ctx.nawiguj(`jednostki/${encodeURIComponent(zapisana.id)}`);
       });
     },
   },

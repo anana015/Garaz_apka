@@ -412,8 +412,14 @@ function ekranKopii(s) {
 
 function formularzKonta(s, konto) {
   const f = stanFormularza(s, `ustawienia/konto/${s.ui.akcja}`, () => (konto
-    ? { name: konto.name, bank: konto.bank, iban: konto.iban ? formatRachunek(konto.iban) : '', archived: konto.archived ? 'on' : '' }
-    : { bank: '' }));
+    ? { name: konto.name, bank: konto.bank, iban: konto.iban ? formatRachunek(konto.iban) : '', archived: konto.archived ? 'on' : '',
+      invoices: konto.invoices ? 'on' : '' }
+    : (() => {
+      // Z importu wyciągu („Dodaj konto”): bank i numer rachunku z pliku.
+      const { bank = '', iban = null } = s.ui.noweKonto ?? {};
+      s.ui.noweKonto = null;
+      return { bank, iban: iban ? formatRachunek(iban) : '', name: bank ? BANKI[bank] : '', invoices: bank === 'erste' ? 'on' : '' };
+    })()));
   return formularz(f, {
     nazwa: 'konto', przycisk: konto ? 'Zapisz konto' : 'Dodaj konto', anuluj: '#/ustawienia',
     tresc: `
@@ -423,6 +429,8 @@ function formularzKonta(s, konto) {
         podpowiedz: 'Określa sposób odczytu wyciągu CSV (7.1).' })}
       ${pole(f, { nazwa: 'iban', etykieta: 'Numer rachunku', atrybuty: 'inputmode="numeric" autocomplete="off"',
         podpowiedz: '26 cyfr. Pozwala rozpoznać konto po nagłówku wyciągu.' })}
+      ${przelacznik(f, { nazwa: 'invoices', etykieta: 'Konto firmowe – wpłaty za faktury (FV)',
+    podpowiedz: 'Wpłaty z wyciągu zapiszą się jako FV: zmieniają saldo klienta, ale nie liczą się do ryczałtu ani limitu VAT.' })}
       ${konto ? przelacznik(f, { nazwa: 'archived', etykieta: 'Konto archiwalne (nie pokazuj przy imporcie)' }) : ''}`,
   });
 }
@@ -433,11 +441,13 @@ async function zapiszKonto(form, ctx) {
   const w = wartosciFormularza(form);
   const { bledy, wiersz } = walidujKonto(w, { konta: s.dane.bank_accounts, id: konto?.id ?? null });
   if (maBledy(ctx, w, bledy)) return;
+  // Bez migracji 020 kolumny invoices nie ma – wysyłamy ją tylko, gdy jest zaznaczona albo już istnieje.
+  if (!wiersz.invoices && !(konto && 'invoices' in konto)) delete wiersz.invoices;
   await zapisz(ctx, async () => {
     const zapisane = konto ? await ctx.db.zmien('bank_accounts', konto.id, wiersz) : await ctx.db.wstaw('bank_accounts', wiersz);
     ctx.scal({ bank_accounts: [zapisane] });
     ctx.toast(konto ? 'Konto zapisane' : `Dodano konto ${zapisane.name}`);
-    ctx.nawiguj('ustawienia');
+    ctx.wroc('ustawienia');
   });
 }
 

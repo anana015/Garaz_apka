@@ -47,9 +47,8 @@ export function grupaNajmu(s, n, dzien, { tytul = null, otwarta = false } = {}) 
         <span class="kwota">${formatZl(st.amount_gr)}</span></li>`).join('')}</ul></details>` : '';
   return grupa(tytul ?? esc(j?.code ?? '?'), stan, `${menu([
     pozycja({ tekst: 'Zmień stawkę', href: `#/najmy/${id}/stawka`, wartosc: stawka != null ? formatZl(stawka) : '' }),
-    pozycja({ tekst: 'Promocja', href: `#/najmy/${id}/promocja`, wartosc: promo?.do ? `do ${formatData(promo.do)}` : '' }),
-    pozycja({ tekst: 'Zmień kwotę 1. miesiąca', href: `#/najmy/${id}/korekta?tryb=kwota` }),
-    pozycja({ tekst: 'Zmień kwotę miesiąca', href: `#/najmy/${id}/korekta`, wartosc: 'obniżka, umorzenie, dopłata' }),
+    pozycja({ tekst: 'Promocja i dni gratis', href: `#/najmy/${id}/promocja`, wartosc: promo?.do ? `do ${formatData(promo.do)}` : '' }),
+    pozycja({ tekst: 'Zmień kwoty miesięcy', href: `#/najmy/${id}/kwoty`, wartosc: 'obniżka, umorzenie, dopłata' }),
     pozycja({ tekst: 'Gdzie płaci', href: `#/najmy/${id}/platnosc`, wartosc: esc(platnosc) }),
     trwa && n.notice_end_on ? pozycja({ tekst: 'Cofnij wypowiedzenie', akcja: 'cofnij-wypowiedzenie', id: n.id,
       wartosc: formatData(n.notice_end_on) }) : null,

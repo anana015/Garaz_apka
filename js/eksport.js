@@ -10,9 +10,9 @@ import { porownajKody, roznicaDni } from './utils.js';
 
 export const zlCsv = (gr) => (gr == null ? '' : (gr / 100).toFixed(2).replace('.', ','));
 const procentCsv = (x) => (x == null ? '' : String(Math.round(x * 100)));
-const BANKI_CSV = { nest: 'Nest Bank', pekao: 'Pekao', pko: 'PKO BP', alior: 'Alior', millennium: 'Millennium', inny: 'Inny' };
+const BANKI_CSV = { nest: 'Nest Bank', pekao: 'Pekao', pko: 'PKO BP', alior: 'Alior', millennium: 'Millennium', erste: 'Erste', inny: 'Inny' };
 const RODZAJE = { czynsz: 'czynsz', kaucja: 'kaucja', przychod_inny: 'przychód inny', pominieta: 'pominięta' };
-const FORMY = { przelew: 'przelew', gotowka: 'gotówka', kaucja: 'z kaucji' };
+const FORMY = { przelew: 'przelew', gotowka: 'gotówka', kaucja: 'z kaucji', blik: 'BLIK', fv: 'faktura (FV)' };
 
 /** Indeksy potrzebne eksportom (bez zależności od state.indeksy). */
 function indeksy(dane) {
@@ -86,7 +86,7 @@ export function eksportJednostek(dane, { dzis, ustawienia: u }) {
 /** Wpłaty z zakresu dat (od, do włącznie) z klientem, kontem i formą. */
 export function eksportWplat(dane, { od = '0000-01-01', do: doDnia = '9999-12-31' } = {}) {
   const ix = indeksy(dane);
-  const naglowek = ['data', 'kwota', 'rodzaj', 'forma', 'klient', 'konto', 'nadawca', 'rachunek_nadawcy', 'tytul', 'notatka'];
+  const naglowek = ['data', 'kwota', 'rodzaj', 'forma', 'klient', 'konto', 'nadawca', 'rachunek_nadawcy', 'tytul', 'notatka', 'za_miesiac'];
   const wiersze = dane.payments.filter((w) => w.booked_on >= od && w.booked_on <= doDnia)
     .sort((a, b) => a.booked_on.localeCompare(b.booked_on) || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')))
     .map((w) => {
@@ -94,7 +94,7 @@ export function eksportWplat(dane, { od = '0000-01-01', do: doDnia = '9999-12-31
       return [w.booked_on, zlCsv(w.amount_gr), RODZAJE[w.kind] ?? w.kind, FORMY[w.method] ?? w.method,
         w.client_id ? (ix.klienci.get(w.client_id)?.name ?? '') : (w.kind === 'czynsz' ? 'do przypisania' : ''),
         konto ? `${konto.name} (${BANKI_CSV[konto.bank] ?? konto.bank})` : '', w.counterparty ?? '', w.payer_account ?? '',
-        w.title ?? '', w.note ?? ''];
+        w.title ?? '', w.note ?? '', w.for_month ? w.for_month.slice(0, 7) : ''];
     });
   return { naglowek, wiersze };
 }

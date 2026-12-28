@@ -132,5 +132,48 @@ export function opisPlatnosci(najem, konta = new Map()) {
   return `przelew · ${konto ? konto.name : 'konto nieustalone'}`;
 }
 
-/** Wpłata wpisana ręcznie (gotówka albo przelew bez wyciągu) – można ją poprawić i usunąć. */
-export const wplataReczna = (w) => w.method === 'gotowka' || (w.method === 'przelew' && !w.dedup_key && !w.import_id);
+/** Formy wpłaty do wyboru w formularzu (0.28.0; „blik” i „fv” – migracja 020). „kaucja” powstaje przy zakończeniu najmu. */
+export const FORMY_WPLAT = Object.freeze({ gotowka: 'Gotówka', przelew: 'Przelew', blik: 'BLIK', fv: 'Faktura (FV)' });
+
+/** Forma, przy której pieniądze trafiają na konto najmu (przelew, BLIK). FV może być opłacona dowolnie. */
+export const naKonto = (metoda) => metoda === 'przelew' || metoda === 'blik';
+
+/** Wpłata wpisana ręcznie (nie z wyciągu) – można ją usunąć. Poprawić można każdą wpłatę (0.28.0). */
+export const wplataReczna = (w) => w.method === 'gotowka' || (w.method !== 'kaucja' && !w.dedup_key && !w.import_id);
+
+/** Ekran poprawiania wpłaty: wpisana ręcznie → edycja, z wyciągu i z kaucji → przypisanie z „Popraw dane wpłaty”. */
+export const adresWplaty = (w) => `#/wplaty/${encodeURIComponent(w.id)}/${wplataReczna(w) ? 'edycja' : 'przypisz'}`;
+
+/**
+ * Klient rozliczany na faktury: wszystkie trwające najmy (a gdy żaden nie trwa – wszystkie) mają „Gdzie płaci: FV”.
+ * Nowe wpłaty takiego klienta proponujemy jako FV – nie wchodzą do ryczałtu ani limitu VAT.
+ */
+export function klientNaFV(najmy = [], dzien) {
+  const trwajace = najmy.filter((n) => !najemZakonczony(n, dzien));
+  const brane = trwajace.length ? trwajace : najmy;
+  return brane.length > 0 && brane.every((n) => n.pay_method === 'fv');
+}
+
+/** Baza ma migrację 020 (BLIK, FV, „Za miesiąc”): rozpoznane po pobranych wpłatach; bez wpłat – nie wiadomo, więc tak. */
+export const jestMigracja020 = (wplaty = []) => !wplaty.length || wplaty.some((w) => 'for_month' in w);
+
+/**
+ * Wpłaty, które wyglądają na faktury, a są zapisane inną formą (np. przelew sprzed 0.28.0) i liczą się do ryczałtu:
+ * klient na FV albo konto firmowe (bank_accounts.invoices).
+ */
+export function wplatyDoOznaczeniaFV(dane, najmyKlienta, dzien) {
+  const firmowe = new Set(dane.bank_accounts.filter((k) => k.invoices).map((k) => k.id));
+  return dane.payments.filter((w) => w.method !== 'fv' && w.method !== 'kaucja' && ['czynsz', 'przychod_inny'].includes(w.kind)
+    && (firmowe.has(w.bank_account_id) || (w.client_id && klientNaFV(najmyKlienta.get(w.client_id), dzien))));
+}
+
+/** Dane z wpłatami do dziś: zaplanowane wpłaty (data w przyszłości) nie są jeszcze przychodem. */
+const pamiecDoDzis = new WeakMap();
+export function daneDoDnia(dane, dzien) {
+  const z = pamiecDoDzis.get(dane);
+  if (z?.dzien === dzien) return z.wynik;
+  const wynik = dane.payments.some((w) => w.booked_on > dzien)
+    ? { ...dane, payments: dane.payments.filter((w) => w.booked_on <= dzien) } : dane;
+  pamiecDoDzis.set(dane, { dzien, wynik });
+  return wynik;
+}

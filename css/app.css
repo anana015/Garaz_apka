@@ -96,6 +96,10 @@
   --st-free-text: var(--st-free);
   --st-off-text: #5F6966;
 
+  /* Wykres przychodu: najem i faktury (FV) – para sprawdzona pod kątem daltonizmu i kontrastu z tłem */
+  --seria-najem: #24508F;
+  --seria-fv: #D0691E;
+
   --on-late: #FFFFFF;          /* tekst na tle --st-late (licznik) */
   --toast-bg: #1D2533;
   --toast-fg: #F2F5F9;
@@ -138,6 +142,8 @@
     --st-partial-text: var(--st-partial);
     --st-off-text: var(--st-off);
 
+    --seria-najem: #5E94E3;
+    --seria-fv: #D97A33;
     --on-late: #10141A;
     --toast-bg: #E6EBF2;
     --toast-fg: #10141A;
@@ -202,9 +208,11 @@ svg { flex: none; }
 /* Tytuł dostaje fokus tylko programowo (czytnik ekranu ogłasza nowy ekran) – to nie jest kontrolka. */
 #tytul:focus { outline: none; }
 .naglowek .wstecz {
-  display: inline-flex; align-items: center; gap: 2px;
+  display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 34vw;
   margin-left: -8px; padding: 8px; color: var(--accent); text-decoration: none; font-weight: 600;
 }
+.naglowek .wstecz svg { flex: none; }
+.naglowek .wstecz span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* długie nazwisko klienta */
 
 .widok {
   grid-area: main;
@@ -524,6 +532,19 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .harmonogram .kwota { white-space: nowrap; color: var(--text, inherit); }
 .podglad .harmonogram span.wyciszony, .harmonogram .wyciszony { font-size: .85rem; }
 
+/* Kwoty miesięcy do wpisania wprost (0.28.0) */
+.kwoty-miesiecy { margin-bottom: 14px; font-size: 1rem; }
+.kwoty-miesiecy li { flex-wrap: wrap; align-items: center; padding: 6px 0; }
+.kwoty-miesiecy label { flex: 1 1 9em; min-width: 0; }
+.kwoty-miesiecy label .wyciszony { display: block; }
+.kwoty-miesiecy .kwota-pole { white-space: nowrap; }
+.kwoty-miesiecy input {
+  width: 7em; min-height: 44px; padding: 8px 10px; text-align: right; font: inherit; font-size: 1rem; color: var(--fg);
+  background: var(--surface); border: 1px solid var(--line-strong, var(--line)); border-radius: var(--r-sm);
+}
+.kwoty-miesiecy input.zmienione { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.kwoty-miesiecy .blad { flex-basis: 100%; margin: 0; text-align: right; }
+
 .naglowek-najmu { margin-bottom: var(--gap); max-width: 720px; }
 .naglowek-karty { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .naglowek-karty h2 { margin: 0; }
@@ -532,6 +553,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .lista-wyboru { max-height: 60dvh; overflow-y: auto; margin: 0 0 8px; border: 1px solid var(--line); border-radius: var(--r-sm); }
 .wiersz-wyboru { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px; cursor: pointer; }
 .wiersz-wyboru:hover { background: var(--surface-2); }
+.wiersz-wyboru .glowna > .maly { display: block; }
 .wiersz-wyboru .glowna { flex: 1; min-width: 0; }
 .wiersz-wyboru .glowna > span { color: var(--muted); font-size: .875rem; }
 .wiersz-wyboru .prawa { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
@@ -635,6 +657,13 @@ details.grupa > .jednostki { padding-bottom: 12px; }
 .slupki { display: flex; align-items: flex-end; gap: 4px; height: 120px; list-style: none; padding: 0; margin: 12px 0 0; }
 .slupki li { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
 .slupki .slupek { width: 100%; max-width: 28px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; }
+.slupki .slupek.podzielony { display: flex; flex-direction: column; gap: 2px; background: none; overflow: hidden; }
+.slupek.podzielony > span { flex: 0 1 0; min-height: 2px; }
+.slupek.podzielony .najem, .probka.najem { background: var(--seria-najem); }
+.slupek.podzielony .fv, .probka.fv { background: var(--seria-fv); }
+.legenda { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 12px 0 0; padding: 0; font-size: .85rem; color: var(--muted); }
+.legenda li { display: flex; align-items: center; gap: 6px; }
+.probka { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 .ranking { padding-left: 1.4em; margin: 6px 0; }
 .ranking li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
 .ranking li > a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

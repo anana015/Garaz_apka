@@ -1,5 +1,6 @@
 // Statystyki do Raportów i Pulpitu (rozdz. 5.7, 6.4, 9). Czyste funkcje.
 
+import { naKonto } from './dane.js';
 import { kluczMiesiaca, zakresMiesiecy, roznicaDni } from './utils.js';
 
 /** Grupy limitu VAT (decyzja 10.11.2026): osobno konto Millennium, osobno pozostałe konta. Gotówka się nie liczy. */
@@ -34,22 +35,43 @@ export function przychodKasowy(wplaty, od, doDnia) {
     .reduce((x, w) => x + w.amount_gr, 0);
 }
 
-/** Przychód według miesięcy zakresu: [{ klucz, wplynelo, gotowka }]. */
+/** Część przychodu kasowego opłacona za faktury (FV) – w Raportach pokazywana osobno (prośba 28.12.2026). */
+export const przychodFV = (wplaty, od, doDnia) => przychodKasowy(wplaty.filter((w) => w.method === 'fv'), od, doDnia);
+
+/**
+ * Faktury w zakresie dat według klientów, od największej kwoty: [{ klientId, liczba, kwotaGr }].
+ * klientId null – wpłaty FV jeszcze bez klienta.
+ */
+export function fakturyKlientow(wplaty, od, doDnia) {
+  const mapa = new Map();
+  for (const w of wplaty) {
+    if (w.method !== 'fv' || !PRZYCHOD.has(w.kind) || w.booked_on < od || w.booked_on > doDnia) continue;
+    const k = mapa.get(w.client_id ?? null) ?? { klientId: w.client_id ?? null, liczba: 0, kwotaGr: 0 };
+    k.liczba += 1;
+    k.kwotaGr += w.amount_gr;
+    mapa.set(k.klientId, k);
+  }
+  return [...mapa.values()].sort((a, b) => b.kwotaGr - a.kwotaGr);
+}
+
+/** Przychód według miesięcy zakresu: [{ klucz, wplynelo, gotowka, fv }]. */
 export function przychodMiesiecznie(wplaty, od, doDnia) {
   const miesiace = zakresMiesiecy(kluczMiesiaca(od), kluczMiesiaca(doDnia));
-  const mapa = new Map(miesiace.map((k) => [k, { klucz: k, wplynelo: 0, gotowka: 0 }]));
+  const mapa = new Map(miesiace.map((k) => [k, { klucz: k, wplynelo: 0, gotowka: 0, fv: 0 }]));
   for (const w of wplaty) {
     if (!PRZYCHOD.has(w.kind) || w.booked_on < od || w.booked_on > doDnia) continue;
     const m = mapa.get(kluczMiesiaca(w.booked_on));
     if (!m) continue;
     m.wplynelo += w.amount_gr;
     if (w.method === 'gotowka') m.gotowka += w.amount_gr;
+    if (w.method === 'fv') m.fv += w.amount_gr;
   }
   return [...mapa.values()];
 }
 
 /**
- * Limity zwolnienia z VAT w roku (6.4, decyzja 10.11.2026): osobno dla każdej grupy kont, tylko przelewy.
+ * Limity zwolnienia z VAT w roku (6.4, decyzja 10.11.2026): osobno dla każdej grupy kont, tylko przelewy i BLIK
+ * (bez gotówki i bez wpłat za faktury).
  * @returns {Array<{id, nazwa, sumaGr, limitGr, udzial, przekroczono, dataPrzekroczenia, prognoza}>}
  *   prognoza = 'RRRR-MM' miesiąca przekroczenia przy średniej z 3 ostatnich pełnych miesięcy, albo null.
  */
@@ -59,7 +81,7 @@ export function limityVat({ payments, bank_accounts: konta }, { rok, dzis, limit
   const doDnia = `${rok}-12-31`;
   return GRUPY_VAT.map((g) => {
     const wplaty = payments
-      .filter((w) => PRZYCHOD.has(w.kind) && w.method === 'przelew' && w.booked_on >= od && w.booked_on <= doDnia
+      .filter((w) => PRZYCHOD.has(w.kind) && naKonto(w.method) && w.booked_on >= od && w.booked_on <= doDnia
         && w.bank_account_id && g.pasuje(bankKonta.get(w.bank_account_id)))
       .sort((a, b) => a.booked_on.localeCompare(b.booked_on));
     let suma = 0;
@@ -172,7 +194,7 @@ export function lataDanych(dane, { dataStart, dzis }) {
 }
 
 /**
- * Wskaźniki roku: przychód kasowy, średnio na miesiąc, ściągalność, terminowość, obłożenie (średnia z końców miesięcy),
+ * Wskaźniki roku: przychód kasowy (fvGr – część z faktur), średnio na miesiąc, ściągalność, terminowość, obłożenie (średnia z końców miesięcy),
  * koszty i zysk. Bieżący rok – do dziś. Należności liczą się od daty startu danych, więc dla lat wcześniejszych
  * ściągalność i terminowość są puste (null), dopóki data startu nie zostanie przesunięta.
  * @param {object} dane state.dane
@@ -190,6 +212,7 @@ export function porownanieLat(dane, rozliczenia, { lata, dzis, tolerancja = 0, z
     const od = `${rok}-01-01`;
     const doDnia = `${rok}-12-31` < dzis ? `${rok}-12-31` : dzis;
     const przychodGr = przychodKasowy(dane.payments, od, doDnia);
+    const fvGr = przychodFV(dane.payments, od, doDnia);
     // Miesiące z danymi: od pierwszej wpłaty (gdy wypada w tym roku) do grudnia albo bieżącego miesiąca.
     const odMiesiaca = pierwszaWplata && pierwszaWplata > od ? kluczMiesiaca(pierwszaWplata) : `${rok}-01`;
     const miesiace = odMiesiaca <= kluczMiesiaca(doDnia) ? zakresMiesiecy(odMiesiaca, kluczMiesiaca(doDnia)) : [];
@@ -216,7 +239,7 @@ export function porownanieLat(dane, rozliczenia, { lata, dzis, tolerancja = 0, z
     const z = zysk ? zysk(od, doDnia) : null;
     return {
       rok, czesciowy: doDnia < `${rok}-12-31`, doDnia, miesiecy: miesiace.length,
-      przychodGr, srednioGr: miesiace.length ? Math.round(przychodGr / miesiace.length) : null,
+      przychodGr, fvGr, srednioGr: miesiace.length ? Math.round(przychodGr / miesiace.length) : null,
       naleznoGr, sciagalnosc: naleznoGr ? pokryteGr / naleznoGr : null,
       terminowosc: ocenione ? terminowe / ocenione : null,
       oblozenie,

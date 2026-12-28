@@ -29,6 +29,8 @@ Otwórz <http://localhost:8080>. Bez konfiguracji Supabase aplikacja działa w *
    | `006_dzien_20_wypowiedzenie_jednostka.sql` | **raz**: wszystkie najmy płatne 20.; `settings.default_billing_day`; wypowiedzenie (`rentals.notice_given_on`, `notice_end_on`); wpłata za jednostkę (`payments.rental_id`) | 0.9.0 – bez niej nie zapiszą się ustawienia, wypowiedzenie ani „Za jednostkę” |
    | `007_promocje.sql` | lista promocji (`settings.promotions`, null = domyślna) | 0.10.0 – bez niej działa lista domyślna, ale nie da się jej zmienić |
    | `013_promocje_od_dnia.sql` | stawka „od dnia” (`rental_rates.from_day`) dzieląca miesiąc, stawka 0 zł (końcówka miesiąca gratis), `zapisz_pakiet` z `from_day` | 0.19.0 – bez niej promocja ze startem po 10. dniu miesiąca się nie zapisze (komunikat o migracji) |
+   | `019_rozliczone_do.sql` | „Rozliczone do” (`settings.settled_through`) | 0.26.0 |
+   | `020_blik_fv_za_miesiac.sql` | formy wpłaty BLIK i FV, „Za miesiąc” (`payments.for_month`), konto firmowe (`bank_accounts.invoices`), bank Erste | 0.28.0 – bez niej BLIK, FV, „Za miesiąc” i konto Erste pokażą komunikat o migracji; reszta działa |
 3. W **Authentication**:
    - wyłącz zakładanie nowych kont (sign-ups) – aplikacja ma jednego użytkownika,
    - dodaj użytkownika (e-mail i hasło) w zakładce **Users**,
@@ -49,6 +51,8 @@ npm test        # Node 22+
 | `tests/okresy.test.js` | okresy i należności: testy akceptacyjne 1–3, niepełny pierwszy okres (Z7), koniec najmu (Z8), najem sprzed `data_start` (Z34), okresy 3-miesięczne, korekty, rok przestępny |
 | `tests/dane.test.js` | indeksy danych, najem w dniu, stawka na dzień, wpłaty do przypisania, próg Raportów, dopisywanie zapisanych wierszy do stanu |
 | `tests/walidacja.test.js` | formularze 8.6: jednostka, klient, nowy najem (kolizje – test 16), PDF, zmiana stawki (Z13, test 1), podwyżka zbiorcza, koniec najmu (test 3) z kaucją (test 13), korekta, ustawienia, konto |
+| `tests/wplaty.test.js` | wpłaty 0.28.0: okres rozliczony i „Za miesiąc”, daty przeszłe i przyszłe, BLIK i FV w licznikach podatkowych, wyciąg Erste |
+| `tests/historia.test.js` | strzałka „wstecz”: poprzedni ekran, powrót po zapisie formularza |
 | `tests/csv.test.js` | odczyt CSV: Windows-1250 (test 9), BOM, separator, cudzysłowy, numeracja wierszy jak w Excelu, zapis dla Excela |
 | `tests/startowe.test.js` | import danych startowych (7.5): pełny import, błędy z numerem wiersza, nakładające się najmy, ponowny import |
 | `tests/db.test.js` | błędy bazy (unikalność, kolizja najmów, brak funkcji) jako komunikaty po polsku |

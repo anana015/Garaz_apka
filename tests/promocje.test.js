@@ -5,8 +5,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
 import {
-  DOMYSLNE_PROMOCJE, czytajWarunki, harmonogramPromocji, listaPromocji, nowaPozycja, planPromocji, podwyzkiNajmu,
-  promocjaNajmu, promocjeNajmu, stawkaPromocyjna, wierszeStawek, zestawienieStawek,
+  DOMYSLNE_PROMOCJE, czytajGratis, czytajWarunki, harmonogramPromocji, listaPromocji, nowaPozycja, planKwotMiesiecy, planPromocji,
+  podwyzkiNajmu, promocjaNajmu, promocjeNajmu, stawkaPromocyjna, warunkiPromocji, wierszeStawek, zestawienieStawek,
 } from '../js/promocje.js';
 import { pierwszyOkresOd } from '../js/okresy.js';
 import { dodajDni, dodajMiesiace } from '../js/utils.js';
@@ -222,4 +222,45 @@ test('SQL: zapis promocji dla boxów, pominięcia i przypadki do sprawdzenia', a
   assert.equal(status.has(zakonczony), false);
   const powody = (await db.query('select reason from public.rental_rates where rental_id = $1 order by valid_from', [pelna])).rows;
   assert.deepEqual(powody.map((r) => r.reason), ['Promocja startowa −50% / 2 mies.', 'koniec promocji']);
+});
+
+// --- 0.28.0: dni gratis i kwoty miesięcy wpisywane ręcznie ---
+test('dni gratis: tydzień z promocją i bez, brak gratisu przy starcie od 23.', () => {
+  const kwoty = (start, o) => {
+    const n = { id: 'n', start_on: start, end_on: null, billing_day: 20, period_months: 1 };
+    const plan = planPromocji(n, { normalnaGr: 20000, okresy: 2, ...o });
+    return harmonogramPromocji(n, { plan, normalnaGr: 20000 }).map((m) => m.kwotaGr / 100);
+  };
+  assert.deepEqual(kwoty('2026-11-05', { rabat: 50, gratis: 7 }), [60, 100, 200]);
+  assert.deepEqual(kwoty('2026-11-12', { rabat: 50, gratis: 7 }), [40, 100, 160]);
+  assert.deepEqual(kwoty('2026-11-25', { rabat: 50, gratis: 0 }), [20, 100, 120]);
+  assert.deepEqual(kwoty('2026-11-25', { rabat: 50 }), [0, 100, 100, 200], 'bez wyboru – dotychczasowa reguła');
+  assert.deepEqual(kwoty('2026-11-12', { rabat: 0, gratis: 7 }), [80], 'same dni gratis');
+  assert.deepEqual(kwoty('2026-11-25', { rabat: 0, gratis: 'miesiac' }), [0, 200]);
+  assert.equal(planPromocji({ start_on: '2026-11-12', end_on: null }, { normalnaGr: 20000, rabat: 0, okresy: 0, gratis: 0 }), null);
+});
+
+test('czytajGratis i warunkiPromocji: zapisana promocja wraca do formularza', () => {
+  assert.deepEqual(czytajGratis({ gratis: '' }), { gratis: 0 });
+  assert.deepEqual(czytajGratis({ gratis: 'inne', gratis_dni: '10' }), { gratis: 10 });
+  assert.ok(czytajGratis({ gratis: 'inne', gratis_dni: '0' }).blad);
+  const n = { id: 'n', start_on: '2026-11-12', end_on: null, billing_day: 20, period_months: 1 };
+  for (const [rabat, okresy, gratis, pole, dni] of [[50, 2, 0, '', ''], [50, 2, 7, '7', ''], [30, 3, 10, 'inne', '10'], [50, 1, 'miesiac', 'miesiac', '']]) {
+    const plan = planPromocji(n, { normalnaGr: 20000, rabat, okresy, gratis });
+    const w = warunkiPromocji(n, wierszeStawek('n', plan, 20000, 'Test'));
+    assert.deepEqual([w.rabat, w.okresy, w.od, w.gratis, w.gratis_dni], [rabat, okresy, '2026-11-12', pole, dni]);
+  }
+  assert.equal(warunkiPromocji(n, [{ valid_from: '2026-11-12', amount_gr: 20000 }]), null);
+});
+
+test('planKwotMiesiecy: nowa zmiana, poprawienie i usunięcie ręcznej, prąd nietknięty', () => {
+  const m = [{ poczatek: '2026-11-01', koniec: '2026-11-30', bazowaGr: 20000, korektaGr: 3000 },
+    { poczatek: '2026-12-01', koniec: '2026-12-31', bazowaGr: 20000, korektaGr: -5000 },
+    { poczatek: '2027-01-01', koniec: '2027-01-31', bazowaGr: 20000, korektaGr: -5000 }];
+  const korekty = [{ id: 'prad', period_start: '2026-11-01', amount_gr: 3000, reason: 'Prąd III kw. 2026: …' },
+    { id: 'a', period_start: '2026-12-01', amount_gr: -5000, reason: 'obniżka' }, { id: 'b', period_start: '2027-01-01', amount_gr: -5000, reason: 'obniżka' }];
+  const p = planKwotMiesiecy('n', m, { '2026-11-01': 10000, '2026-12-01': 0, '2027-01-01': 20000 }, { korekty });
+  assert.deepEqual(p.dodaj, [{ rental_id: 'n', period_start: '2026-11-01', amount_gr: -13000, reason: 'Ręczna zmiana kwoty' }]);
+  assert.deepEqual(p.zmien, [{ id: 'a', amount_gr: -20000, reason: 'obniżka' }]);
+  assert.deepEqual(p.usun.map((x) => x.id), ['b']);
 });

@@ -4,8 +4,8 @@ import { DOMYSLNE_USTAWIENIA } from '../config.js';
 import { doCsv } from '../csv.js';
 import { eksportDluznikow, eksportJednostek, eksportKlientow, eksportKosztow, eksportWplat } from '../eksport.js';
 import { daneGrupy, GRUPY_RYCZALTU, NAGLOWEK_CSV, wierszeCsv, zestawienieRoku } from '../podatek.js';
-import { doPrzypisania } from '../dane.js';
-import { rozliczenia } from '../rozliczenia.js';
+import { adresWplaty, daneDoDnia, doPrzypisania, naKonto, wplataReczna } from '../dane.js';
+import { rozliczenia, wplataLiczySie } from '../rozliczenia.js';
 import { pobierzPlik } from '../ui.js';
 import {
   esc, dzisiaj, kluczMiesiaca, zakresMiesiecy, etykietaMiesiaca, formatData, formatProcentBp, formatZl, MIESIACE, MIESIACE_KROTKO,
@@ -44,12 +44,15 @@ export function listaMiesiecy(naleznosci, { link = null } = {}) {
   }).join('')}</ul>`;
 }
 
-/** Poziomy wybór miesiąca od daty startu danych do bieżącego miesiąca (8.1). */
-export function wyborMiesiaca(s) {
+/**
+ * Poziomy wybór miesiąca od daty startu danych do bieżącego miesiąca (8.1).
+ * zDat – daty, których miesiące też mają być na liście (np. wpłaty sprzed startu danych i zaplanowane).
+ */
+export function wyborMiesiaca(s, { zDat = [] } = {}) {
   const biezacy = kluczMiesiaca(dzisiaj());
   const od = kluczMiesiaca(ustawienia(s).data_start);
   const rokBiezacy = biezacy.slice(0, 4);
-  const miesiace = zakresMiesiecy(od <= biezacy ? od : biezacy, biezacy);
+  const miesiace = [...new Set([...zakresMiesiecy(od <= biezacy ? od : biezacy, biezacy), ...zDat.map(kluczMiesiaca)])].sort();
   return `<div class="miesiace" role="group" aria-label="Miesiąc">${miesiace.map((k) => {
     const [y, m] = k.split('-');
     const krotko = MIESIACE_KROTKO[Number(m) - 1];
@@ -80,6 +83,93 @@ export function rozliczeniaKlientow(s) {
 /** Wpłaty do przypisania – bez tych z okresu uznanego za rozliczony (Ustawienia → Rozliczenia → „Rozliczone do”). */
 export function wplatyDoPrzypisania(s) {
   return doPrzypisania(s.dane.payments, ustawienia(s).settled_through ?? null);
+}
+
+/** Dane do przychodu, ryczałtu i zysku: bez wpłat zaplanowanych (z datą w przyszłości). */
+export const daneDoDzis = (s) => daneDoDnia(s.dane, dzisiaj());
+
+/** Są wpłaty za faktury – wtedy Raporty i Pulpit dzielą przychód na najem i FV. Bez nich podziału nie ma. */
+export const saFaktury = (s) => s.dane.payments.some((w) => w.method === 'fv' && ['czynsz', 'przychod_inny'].includes(w.kind));
+
+// ---------------------------------------------------------------------
+// Wpłaty (0.28.0): wiersz listy, „Za miesiąc”, wpłaty spoza salda
+// ---------------------------------------------------------------------
+
+/** „październik 2026” z for_month. */
+export const opisZaMiesiac = (w) => (w.for_month ? etykietaMiesiaca(kluczMiesiaca(w.for_month)) : '');
+
+/** Czy wpłata czynszu klienta jest w jego saldzie: 'liczy' | 'zaplanowana' | 'rozliczone' | null (nie dotyczy salda). */
+export function stanWplaty(s, w) {
+  const dzis = dzisiaj();
+  if (w.booked_on > dzis) return 'zaplanowana';
+  if (w.kind !== 'czynsz' || !w.client_id) return null;
+  const u = ustawienia(s);
+  const pozycje = rozliczeniaKlientow(s).get(w.client_id)?.pozycje ?? [];
+  return wplataLiczySie(w, { pozycje, rozliczoneDo: u.settled_through ?? null, dataStart: u.data_start, dzis }) ? 'liczy' : 'rozliczone';
+}
+
+/**
+ * Miesiące do pola „Za miesiąc”: rok wstecz – rok w przód, z tym, ile w danym miesiącu brakuje.
+ * Pusta lista, gdy klient nie ma należności.
+ */
+export function opcjeMiesiecyWplaty(s, klientId, wybrany = null) {
+  const pozycje = (rozliczeniaKlientow(s).get(klientId)?.pozycje ?? []).filter((p) => !p.otwarcie);
+  if (!pozycje.length) return [];
+  const [y, m] = dzisiaj().split('-').map(Number);
+  const klucz = (przesuniecie) => {
+    const i = y * 12 + (m - 1) + przesuniecie;
+    return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+  };
+  const klucze = new Set(zakresMiesiecy(klucz(-12), klucz(12)));
+  if (wybrany) klucze.add(kluczMiesiaca(wybrany));
+  return [...klucze].sort().reverse().flatMap((k) => {
+    const wMiesiacu = pozycje.filter((p) => kluczMiesiaca(p.poczatek) <= k && kluczMiesiaca(p.koniec) >= k);
+    if (!wMiesiacu.length && k !== kluczMiesiaca(wybrany ?? '')) return [];
+    const brak = wMiesiacu.reduce((x, p) => x + Math.max(0, p.kwotaGr - p.zaplaconoGr), 0);
+    const stan = wMiesiacu.length && wMiesiacu.every((p) => p.rozliczone) ? 'okres rozliczony' : brak ? `brakuje ${formatZl(brak)}` : 'opłacony';
+    return [{ wartosc: `${k}-01`, tekst: `${etykietaMiesiaca(k)} – ${stan}` }];
+  });
+}
+
+/** for_month do zapisu: bez klucza, gdy puste i wcześniej też puste – zapis działa wtedy także bez migracji 020. */
+export function poleMiesiaca(miesiac, poprzednia = null) {
+  if (miesiac) return { for_month: miesiac };
+  return poprzednia?.for_month ? { for_month: null } : {};
+}
+
+const OPIS_FORMY = { gotowka: 'gotówka', przelew: 'przelew', blik: 'BLIK', fv: 'FV', kaucja: 'z kaucji' };
+
+/** Wiersz listy wpłat – cały jest odnośnikiem do poprawienia wpłaty. naKarcie: lista na karcie klienta (bez nazwy klienta). */
+export function wierszWplaty(s, w, { naKarcie = false } = {}) {
+  const klient = w.client_id ? s.indeksy.klienci.get(w.client_id) : null;
+  const reczna = wplataReczna(w);
+  const zWyciagu = !reczna && w.method !== 'kaucja';
+  const forma = OPIS_FORMY[w.method] ?? w.method;
+  const konto = s.indeksy.konta.get(w.bank_account_id)?.name;
+  const nazwa = reczna || w.method === 'kaucja' ? (klient?.name ?? forma) : (w.counterparty || '—');
+  const opis = [];
+  if (w.kind === 'pominieta') opis.push('<span class="status wylaczona">pominięta</span>');
+  else {
+    if (zWyciagu && !naKarcie && klient) opis.push(esc(klient.name));
+    if (zWyciagu && w.kind === 'czynsz' && !klient) opis.push('<span class="status czesciowo">Do przypisania</span>');
+    if (zWyciagu && klient && !w.match_confirmed) opis.push('<span class="status czesciowo">sprawdź</span>');
+    if (!naKarcie && (!zWyciagu || w.method !== 'przelew')) opis.push(forma + (reczna && naKonto(w.method) && konto ? ` · ${esc(konto)}` : ''));
+    if (w.kind === 'kaucja') opis.push('kaucja');
+    if (w.kind === 'przychod_inny') opis.push('inny przychód');
+    const kod = w.rental_id && s.indeksy.jednostki.get(s.dane.rentals.find((n) => n.id === w.rental_id)?.unit_id)?.code;
+    const za = [kod && esc(kod), opisZaMiesiac(w)].filter(Boolean).join(', ');
+    if (za) opis.push(`za ${za}`);
+    const stan = stanWplaty(s, w);
+    if (stan === 'zaplanowana') opis.push('<span class="status zajeta">zaplanowana</span>');
+    if (stan === 'rozliczone') opis.push('<span class="status wylaczona">poza saldem – okres rozliczony</span>');
+  }
+  const tytul = naKarcie ? formatData(w.booked_on) : nazwa;
+  const pod = [naKarcie ? [forma, konto].filter(Boolean).join(' · ') : formatData(w.booked_on), w.title || (reczna ? w.note : null)]
+    .filter(Boolean).map(esc).join(' · ');
+  const etykieta = `${zWyciagu && !klient ? 'Przypisz' : 'Popraw'} wpłatę ${nazwa}, ${formatData(w.booked_on)}, ${formatZl(w.amount_gr)}`;
+  return `<li><a class="wiersz" href="${adresWplaty(w)}" aria-label="${esc(etykieta)}">
+    <div class="glowna"><strong>${esc(tytul)}</strong><span>${pod}</span></div>
+    <div class="prawa"><div class="kwota">${formatZl(w.amount_gr)}</div><div class="maly">${opis.join(' · ')}</div></div></a></li>`;
 }
 
 /** Pasek postępu (np. próg 100 000 zł, limit VAT). klasa: '' | 'czesciowo' | 'zalega'. */
@@ -119,6 +209,7 @@ const terminowoscZUrzadzenia = () => { try { return localStorage.getItem(KLUCZ_T
  */
 export const KARTY_KLIENTA = Object.freeze([
   { id: 'saldo', nazwa: 'Saldo' },
+  { id: 'wplaty', nazwa: 'Wpłaty' },
   { id: 'notatki', nazwa: 'Notatki i historia kontaktu' },
   { id: 'najmy', nazwa: 'Najmy' },
   { id: 'bramy', nazwa: 'Bramy' },

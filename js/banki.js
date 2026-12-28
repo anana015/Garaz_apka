@@ -1,13 +1,14 @@
 // Profile banków (7.1–7.2): tekst wyciągu → wspólny odczyt wierszy.
-// Czyste funkcje. Profile: Nest Bank, Millennium, PKO BP, Alior. Inne banki – ręczne mapowanie kolumn
+// Czyste funkcje. Profile: Nest Bank, Millennium, PKO BP, Alior, Erste. Inne banki – ręczne mapowanie kolumn
 // zapamiętane przy koncie (bank_accounts.csv_mapping, migracja 005).
 //
 // Wynik odczytajWyciag(tekst):
-//   { bank: 'nest'|'millennium'|null, rachunek: '26 cyfr'|null (konto, z którego jest wyciąg),
-//     wiersze: [{ nr, data:'RRRR-MM-DD', kwotaGr, kontrahent, tytul, waluta, rachunekNadawcy, blad? }],
+//   { bank: 'nest'|'millennium'|'pko'|'alior'|'erste'|null, rachunek: '26 cyfr'|null (konto, z którego jest wyciąg),
+//     wiersze: [{ nr, data:'RRRR-MM-DD', kwotaGr, kontrahent, tytul, waluta, rachunekNadawcy, wlasny?, blad? }],
 //     blad?: 'komunikat dla użytkownika' }
 
 import { parsujCsv, wykryjSeparator } from './csv.js';
+import { kluczNazwy } from './rozpoznanie.js';
 import { normalizujTekst, oczyscRachunek, parseKwota } from './utils.js';
 
 const kluczNaglowka = (pola) => pola.map((p) => normalizujTekst(p));
@@ -174,6 +175,35 @@ function alior(tekst) {
 }
 
 // ---------------------------------------------------------------------
+// Erste: „historia_RRRR-MM-DD_<rachunek>.csv”, UTF-8, przecinek, BEZ nagłówków kolumn.
+// 1. wiersz – podsumowanie: data pliku, data od, 'rachunek, właściciel, waluta, saldo początkowe, saldo końcowe, liczba operacji.
+// Kolejne: data księgowania, data waluty, tytuł, kontrahent (nazwa i adres razem), rachunek kontrahenta, kwota, saldo, lp.
+// Przelew z innego banku ma na końcu kontrahenta dopisek „ELIXIR DD-MM-RRRR” – usuwamy go.
+// Przelew od właściciela konta (np. z rachunku VAT) dostaje wlasny: true – podgląd importu proponuje „Pomiń”.
+// ---------------------------------------------------------------------
+
+const WZOR_ERSTE = /^\d{4}-\d{2}-\d{2},\d{2}-\d{2}-\d{4},"?'?(?:PL)?[\d ]{26,40}"?,/;
+
+function erste(tekst) {
+  const [naglowek, ...dane] = parsujCsv(tekst, ',');
+  const wlasciciel = kluczNazwy(naglowek.pola[3]);
+  const waluta = naglowek.pola[4];
+  return {
+    bank: 'erste',
+    rachunek: oczyscRachunek(naglowek.pola[2]),
+    wiersze: dane.map(({ nr, pola }) => {
+      const w = wiersz(nr, {
+        data: pola[0], tytul: pola[2], kontrahent: String(pola[3] ?? '').replace(/\s*ELIXIR\s+\d{2}-\d{2}-\d{4}\s*$/i, ''),
+        rachunek: pola[4], kwota: pola[5], waluta,
+      });
+      // Co najmniej dwa słowa – sama „KLIMA” nie wystarczy, żeby uznać przelew za własny.
+      if (wlasciciel.includes(' ') && `${kluczNazwy(w.kontrahent)} `.startsWith(`${wlasciciel} `)) w.wlasny = true;
+      return w;
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------
 // Ręczne mapowanie kolumn (7.2: „Inny – ręczne mapowanie kolumn zapamiętane jako profil”).
 // Mapowanie: { podpis: 'NAGLOWEK|…' (nagłówki bez ogonków), kolumny: { data: 'DATA OPERACJI', kwota: 'KWOTA', … } }.
 // Kolumny wskazujemy nazwą nagłówka, nie numerem – plik z dodatkową kolumną dalej się wczyta.
@@ -286,10 +316,11 @@ export function odczytajZMapowaniem(tekst, mapowanie) {
 
 // ---------------------------------------------------------------------
 
-export const OBSLUGIWANE = Object.freeze({ nest: 'Nest Bank', millennium: 'Millennium', pko: 'PKO BP', alior: 'Alior' });
+export const OBSLUGIWANE = Object.freeze({ nest: 'Nest Bank', millennium: 'Millennium', pko: 'PKO BP', alior: 'Alior', erste: 'Erste' });
 
 /** Rozpoznaje bank po treści pliku. */
 export function rozpoznajBank(tekst) {
+  if (WZOR_ERSTE.test(tekst)) return 'erste';
   const poczatek = normalizujTekst(tekst.slice(0, 2000));
   if (poczatek.includes('DATA KSIEGOWANIA') && poczatek.includes('DANE KONTRAHENTA')) return 'nest';
   if (poczatek.includes('NUMER RACHUNKU KARTY') && poczatek.includes('UZNANIA')) return 'millennium';
@@ -305,6 +336,7 @@ export function odczytajWyciag(tekst) {
   if (bank === 'millennium') return millennium(tekst);
   if (bank === 'pko') return pko(tekst);
   if (bank === 'alior') return alior(tekst);
+  if (bank === 'erste') return erste(tekst);
   return {
     bank: null, rachunek: null, wiersze: [],
     nierozpoznany: true,   // widok proponuje ręczne mapowanie kolumn

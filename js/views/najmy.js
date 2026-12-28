@@ -3,8 +3,9 @@
 //   #/najmy/<id>/stawka                          zmiana stawki jednego najmu
 //   #/najmy/<id>/koniec                          zakończenie najmu z rozliczeniem kaucji
 //   #/najmy/<id>/korekta[?okres=RRRR-MM-DD]      zmiana kwoty w wybranym miesiącu (obniżka, umorzenie, dopłata)
+//   #/najmy/<id>/kwoty                           kwoty wielu miesięcy naraz – wpisywane wprost (0.28.0)
 //   #/najmy/podwyzka                             zmiana stawek wielu najmów naraz
-//   #/najmy/<id>/promocja                        promocja: rabat % na N pierwszych okresów (lista: js/promocje.js)
+//   #/najmy/<id>/promocja                        promocja: rabat %, dni gratis i kwoty miesięcy do ręcznej zmiany (js/promocje.js)
 //   #/najmy/<id>/platnosc                        gdzie płaci: przelew na konto, gotówka albo FV (decyzja 4)
 
 import { TYPY_JEDNOSTEK, bezKaucji } from '../config.js';
@@ -15,8 +16,8 @@ import {
 } from '../formularz.js';
 import { naleznosciNajmu } from '../okresy.js';
 import {
-  czytajWarunki, harmonogramPromocji, jestMigracja013, KONIEC_PROMOCJI, listaPromocji, nowaPozycja, OPIS_WARIANTU, opisWarunkow,
-  planPromocji, wierszeStawek, wymagajaMigracji013,
+  czytajGratis, czytajWarunki, domyslneGratis, harmonogramPromocji, jestMigracja013, KONIEC_PROMOCJI, korektaPradu, listaPromocji, nowaPozycja,
+  OPCJE_GRATIS, opisWarunkow, planKwotMiesiecy, planPromocji, POWOD_PROMOCJI, warunkiPromocji, wierszeStawek, wymagajaMigracji013,
 } from '../promocje.js';
 import { pustyStan } from '../ui.js';
 import {
@@ -26,7 +27,7 @@ import {
   BANKI, OKRESY_ROZLICZENIOWE, POWODY_ZATRZYMANIA, TRYBY_STAWKI, saldoKaucji, walidujKoniec, walidujKorekte,
   walidujMiejscePlatnosci, walidujNajem, walidujPdf, walidujPodwyzke, walidujZmianeStawki, zaznaczone,
 } from '../walidacja.js';
-import { listaMiesiecy, nazwaMiesiaca, szczegolyNaleznosci, ustawienia } from './wspolne.js';
+import { nazwaMiesiaca, szczegolyNaleznosci, ustawienia } from './wspolne.js';
 
 /** Komunikat, gdy promocja potrzebuje migracji 013 (stawka „od dnia” albo 0 zł), a baza jej jeszcze nie ma. */
 const BRAK_MIGRACJI_013 = 'Ta promocja wymaga zmiany w bazie: uruchom w Supabase plik supabase/migracje/013_promocje_od_dnia.sql.';
@@ -66,7 +67,7 @@ function naglowekNajmu(s, k) {
     <dt>Jednostka</dt><dd class="mono">${esc(k.jednostka?.code ?? '?')}</dd>
     <dt>Klient</dt><dd>${esc(k.klient?.name ?? '—')}</dd>
     <dt>Najem</dt><dd>${formatData(k.najem.start_on)} – ${k.najem.end_on ? formatData(k.najem.end_on) : 'trwa'}</dd>
-    <dt>Stawka</dt><dd class="kwota">${stawka != null ? formatZl(stawka) : '—'}</dd>
+    <dt>Stawka${k.najem.pay_method === 'fv' ? ' (brutto)' : ''}</dt><dd class="kwota">${stawka != null ? formatZl(stawka) : '—'}</dd>
     <dt>Płaci</dt><dd>${esc(opisPlatnosci(k.najem, s.indeksy.konta))}</dd>
   </dl></section>`;
 }
@@ -115,8 +116,170 @@ async function zapiszPlatnosc(form, ctx) {
     const najem = await ctx.db.zmien('rentals', k.najem.id, wiersz);
     ctx.scal({ rentals: [najem] });
     ctx.toast(`${k.jednostka?.code ?? 'Najem'}: ${opisPlatnosci(najem, s.indeksy.konta)}`);
-    ctx.nawiguj(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
   });
+}
+
+// ---------------------------------------------------------------------
+// Kwoty miesięcy do wpisania wprost (0.28.0): podgląd promocji i ekran „Kwoty miesięcy”
+// ---------------------------------------------------------------------
+
+const PRZEDROSTEK_KWOTY = 'kw_';
+
+/**
+ * Pola z kwotą każdego miesiąca. Pokazują wyliczoną kwotę, dopóki ktoś nie wpisze własnej (f.reczne: { poczatek: tekst }).
+ * miesiace – należności (okresy.js); opis miesiąca: podział, zakres dni, dotychczasowa zmiana.
+ */
+function polaKwotMiesiecy(f, miesiace) {
+  f.reczne ??= {};
+  return `<ul class="harmonogram kwoty-miesiecy">${miesiace.map((n) => {
+    const nazwa = `${PRZEDROSTEK_KWOTY}${n.poczatek}`;
+    const wpisana = f.reczne[n.poczatek];
+    const opisy = [szczegolyNaleznosci(n), n.korektaGr ? `zmiana ${n.korektaGr > 0 ? '+' : ''}${formatZl(n.korektaGr, { grosze: false })}${
+      n.korektaOpis ? `: ${n.korektaOpis}` : ''}` : '', n.powod ? `zmieniona: ${n.powod}` : ''].filter(Boolean);
+    const wyliczona = kwotaDoPola(n.kwotaGr);
+    const blad = f.bledy[nazwa];
+    return `<li><label for="f-${nazwa}"><span>${esc(nazwaMiesiaca(n.poczatek))}</span>${
+      opisy.length ? ` <span class="wyciszony">${esc(opisy.join(' · '))}</span>` : ''}
+        <span class="wyciszony" data-wyliczone${wpisana == null ? ' hidden' : ''}>wyliczone: ${esc(wyliczona)} zł</span></label>
+      <span class="kwota-pole"><input id="f-${nazwa}" name="${nazwa}" type="text" inputmode="decimal" autocomplete="off"
+        data-zmiana="kwota-miesiaca" data-wyliczona="${esc(wyliczona)}" value="${esc(wpisana ?? wyliczona)}"${
+  wpisana != null ? ' class="zmienione"' : ''}${
+  blad ? ` aria-invalid="true" aria-describedby="f-${nazwa}-blad"` : ''}> zł</span>${
+  blad ? `<p id="f-${nazwa}-blad" class="blad">${esc(blad)}</p>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+
+/** Pola, od których zależy wyliczenie miesięcy – ich zmiana kasuje własne kwoty (liczyły się dla innych warunków). */
+const WARUNKI_KWOT = new Set(['promo', 'promo_rabat', 'promo_okresy', 'promo_gratis', 'promo_gratis_dni', 'start_on', 'amount_gr',
+  'unit_id', 'szablon', 'rabat', 'okresy', 'od', 'normalna', 'gratis', 'gratis_dni']);
+
+function kasujKwoty(nazwa, f) {
+  if (WARUNKI_KWOT.has(nazwa)) f.reczne = {};
+}
+
+/**
+ * Wpisana kwota miesiąca – zapamiętana bez przerysowania ekranu (klawiatura telefonu zostaje otwarta).
+ * Puste pole albo kwota równa wyliczonej = wraca wyliczona.
+ */
+function wpisanaKwota(el, ctx) {
+  const f = ctx.state.ui.form;
+  if (!f) return;
+  f.reczne ??= {};
+  const poczatek = el.name.slice(PRZEDROSTEK_KWOTY.length);
+  const wartosc = el.value.trim();
+  const wlasna = wartosc !== '' && parseKwota(wartosc) !== parseKwota(el.dataset.wyliczona);
+  if (wlasna) f.reczne[poczatek] = wartosc; else delete f.reczne[poczatek];
+  if (!wlasna) el.value = el.dataset.wyliczona;
+  el.classList.toggle('zmienione', wlasna);
+  el.closest('li').querySelector('[data-wyliczone]').hidden = !wlasna;
+}
+
+/** Własne kwoty miesięcy → { bledy, kwoty: { poczatek: grosze } } – tylko te, które różnią się od wyliczonych. */
+function odczytajKwoty(f, miesiace) {
+  const bledy = {};
+  const kwoty = {};
+  for (const n of miesiace) {
+    const nazwa = `${PRZEDROSTEK_KWOTY}${n.poczatek}`;
+    if (f.reczne?.[n.poczatek] == null) continue;
+    const gr = parseKwota(f.reczne[n.poczatek]);
+    if (gr == null || gr < 0) bledy[nazwa] = 'Wpisz kwotę, np. 150 albo 0.';
+    else if (gr !== n.kwotaGr) kwoty[n.poczatek] = gr;
+  }
+  return { bledy, kwoty };
+}
+
+/** Zapisuje ręczne kwoty miesięcy jako zmiany kwot (charge_adjustments) i dopisuje je do stanu. Zwraca liczbę zmian. */
+async function zapiszKwotyMiesiecy(ctx, najemId, miesiace, kwoty, powod = '') {
+  const s = ctx.state;
+  const plan = planKwotMiesiecy(najemId, miesiace, kwoty, {
+    korekty: s.dane.charge_adjustments.filter((k) => k.rental_id === najemId), odczyty: s.dane.power_readings ?? [], powod });
+  const zapisane = [];
+  for (const x of plan.dodaj) zapisane.push(await ctx.db.wstaw('charge_adjustments', x));
+  for (const { id, ...zmiany } of plan.zmien) zapisane.push(await ctx.db.zmien('charge_adjustments', id, zmiany));
+  for (const x of plan.usun) await ctx.db.usun('charge_adjustments', x.id);
+  const usuniete = new Set(plan.usun.map((x) => x.id));
+  if (usuniete.size) s.dane = { ...s.dane, charge_adjustments: s.dane.charge_adjustments.filter((k) => !usuniete.has(k.id)) };
+  ctx.scal({ charge_adjustments: zapisane });
+  return plan.dodaj.length + plan.zmien.length + plan.usun.length;
+}
+
+/** Miesiące na ekranie „Kwoty miesięcy”: nierozliczone (najwyżej 6 wstecz) i 12 w przód. */
+function miesiaceDoZmiany(s, k) {
+  const rozliczone = ustawienia(s).settled_through ?? '';
+  const od = dodajMiesiace(`${dzisiaj().slice(0, 7)}-01`, -6);
+  return naleznosciDoKorekty(s, k).filter((n) => n.koniec >= od && n.termin > rozliczone);
+}
+
+/**
+ * Miesiące ekranu „Kwoty miesięcy”: obecne – z wszystkimi zmianami; wyliczone – ze stawek, promocji i prądu, bez ręcznych zmian
+ * (powod – opis ręcznej zmiany). Ta sama kolejność.
+ */
+function kwotyNajmu(s, k) {
+  const reczna = (x) => !korektaPradu(x, s.dane.power_readings ?? []);
+  const obecne = miesiaceDoZmiany(s, k);
+  const wyliczone = miesiaceDoZmiany(s, { ...k, korekty: k.korekty.filter((x) => !reczna(x)) }).map((n) => ({ ...n,
+    powod: k.korekty.filter((x) => reczna(x) && x.period_start >= n.poczatek && x.period_start <= n.koniec).map((x) => x.reason).join('; ') }));
+  return { obecne, wyliczone };
+}
+
+function formularzKwot(s, k) {
+  const { obecne, wyliczone: miesiace } = kwotyNajmu(s, k);
+  if (!miesiace.length) return `${naglowekNajmu(s, k)}${pustyStan('Ten najem nie ma miesięcy do zmiany.')}`;
+  const f = stanFormularza(s, `najmy/${k.najem.id}/kwoty`, () => ({}));
+  // Wcześniejsze ręczne zmiany pokazują się jako własne kwoty – wyczyszczenie pola je zdejmuje.
+  f.reczne ??= Object.fromEntries(obecne.flatMap((n, i) => (n.kwotaGr !== miesiace[i].kwotaGr ? [[n.poczatek, kwotaDoPola(n.kwotaGr)]] : [])));
+  return `${naglowekNajmu(s, k)}${formularz(f, {
+    nazwa: 'kwoty', przycisk: 'Zapisz zmiany', uwaga: '',
+    anuluj: k.klient ? `#/klienci/${encodeURIComponent(k.klient.id)}` : '#/klienci',
+    tresc: `<p>Wpisz, ile klient ma zapłacić w danym miesiącu. 0 = miesiąc gratis. Puste pole przywraca kwotę wyliczoną.</p>
+      ${polaKwotMiesiecy(f, miesiace)}
+      ${pole(f, { nazwa: 'powod', etykieta: 'Powód (opcjonalnie)', atrybuty: 'maxlength="200"', podpowiedz: 'Np. „tydzień gratis”. Zobaczysz go w kartotece.' })}
+      <p class="podpowiedz">Stałą zmianę ceny wpisz w „Zmień stawkę”.</p>`,
+  })}`;
+}
+
+async function zapiszKwoty(form, ctx) {
+  const s = ctx.state;
+  const k = kontekstNajmu(s, s.ui.parametr);
+  if (!k) return;
+  const w = wartosciFormularza(form);
+  const { obecne, wyliczone } = kwotyNajmu(s, k);
+  const { bledy, kwoty: wlasne } = odczytajKwoty(s.ui.form, wyliczone);
+  if (maBledy(ctx, w, bledy)) return;
+  // Zapisujemy tylko miesiące, które mają wynosić inaczej niż teraz (własna kwota albo powrót do wyliczonej).
+  const kwoty = {};
+  obecne.forEach((n, i) => {
+    const docelowa = wlasne[n.poczatek] ?? wyliczone[i].kwotaGr;
+    if (docelowa !== n.kwotaGr) kwoty[n.poczatek] = docelowa;
+  });
+  await zapisz(ctx, async () => {
+    const ile = await zapiszKwotyMiesiecy(ctx, k.najem.id, obecne, kwoty, String(w.powod ?? '').trim());
+    ctx.toast(ile ? `${k.jednostka?.code ?? 'Najem'}: zmieniono kwotę w ${ile === 1 ? '1 miesiącu' : `${ile} miesiącach`}` : 'Bez zmian');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+  });
+}
+
+// ---------------------------------------------------------------------
+// Dni gratis i podgląd promocji – wspólne dla nowego najmu i formularza „Promocja”
+// ---------------------------------------------------------------------
+
+/** „Dni gratis na początku” + własna liczba dni. nazwa pola: gratis / promo_gratis. */
+function polaGratis(f, nazwa) {
+  return `${wybor(f, { nazwa, etykieta: 'Dni gratis na początku', opcje: OPCJE_GRATIS.filter((o) => o.wartosc), odswiez: true,
+    pusta: OPCJE_GRATIS[0].tekst })}
+    ${f.wartosci[nazwa] === 'inne' ? pole(f, { nazwa: `${nazwa}_dni`, etykieta: 'Ile dni gratis', wymagane: true, odswiez: true,
+    atrybuty: 'inputmode="numeric"' }) : ''}`;
+}
+
+/** Podsumowanie planu i kwoty miesięcy do ręcznej zmiany. */
+function podgladPlanu(f, plan, normalna, miesiace) {
+  const zakres = plan.promocjaOd
+    ? `${formatZl(plan.promocyjnaGr)} od ${formatData(plan.promocjaOd)}${plan.koniec ? ` do ${formatData(dodajDni(plan.koniec, -1))}` : ''}` : '';
+  return `<div class="podglad" role="status">
+      <strong>${[plan.gratisDo ? `gratis ${formatData(plan.poczatek)} – ${formatData(plan.gratisDo)}` : '', zakres].filter(Boolean).join(', ')}</strong>
+      <span>${plan.koniec ? `potem ${formatZl(normalna)} od ${formatData(plan.koniec)}` : 'najem kończy się w trakcie promocji'}</span></div>
+    ${miesiace.length ? `<h3 class="maly">Ile klient zapłaci – możesz wpisać własne kwoty</h3>${polaKwotMiesiecy(f, miesiace)}` : ''}`;
 }
 
 // ---------------------------------------------------------------------
@@ -210,7 +373,7 @@ function wartosciNowegoNajmu(s) {
     client_id: klient, unit_id: jednostka, start_on: dzien, billing_day: String(ustawienia(s).default_billing_day ?? 20),
     amount_gr: kwotaDoPola(cennik), period_months: '1', last_period: ustawienia(s).default_last_period,
     deposit_method: 'gotowka', pay_method: 'przelew', bank_account_id: '',
-    promo: '', promo_rabat: '50', promo_okresy: '2', promo_zapisz: '',
+    promo: '', promo_rabat: '50', promo_okresy: '2', promo_zapisz: '', promo_gratis: '', promo_gratis_dni: '',
   };
 }
 
@@ -241,7 +404,7 @@ function formularzNowegoNajmu(s) {
         <div class="pola-w-rzedzie">
           ${pole(f, { nazwa: 'start_on', etykieta: 'Data startu', typ: 'date', wymagane: true, odswiez: true })}
           ${pole(f, { nazwa: 'amount_gr', etykieta: 'Stawka (zł / mies.)', typ: 'kwota', wymagane: true, odswiez: true,
-            podpowiedz: 'Normalna stawka, podpowiedź z cennika jednostki.' })}
+            podpowiedz: f.wartosci.pay_method === 'fv' ? 'Klient na FV: wpisz kwotę brutto (z VAT).' : 'Normalna stawka, podpowiedź z cennika jednostki.' })}
         </div>
         <div class="pola-w-rzedzie">
           ${pole(f, { nazwa: 'billing_day', etykieta: 'Dzień płatności', typ: 'number', wymagane: true,
@@ -307,8 +470,7 @@ function polaPromocjiNajmu(f, s) {
   const w = f.wartosci;
   const opcjeListy = [...opcjePromocji(s), { wartosc: 'inna', tekst: 'Inna…' }];
   let html = wybor(f, { nazwa: 'promo', etykieta: 'Promocja', opcje: opcjeListy, pusta: 'Bez promocji', odswiez: true,
-    podpowiedz: 'Rabat na pierwsze miesiące, potem stawka z pola „Stawka”. Start 1.–10.: ten miesiąc to 1. miesiąc promocji; '
-      + '11.–22.: do tego samego dnia, potem proporcjonalnie; od 23.: końcówka miesiąca gratis. Listę zmienisz w Ustawieniach → Promocje.' });
+    podpowiedz: 'Rabat na pierwsze miesiące, potem stawka z pola „Stawka”. Listę zmienisz w Ustawieniach → Promocje.' });
   if (w.promo === 'inna') {
     html += `${pole(f, { nazwa: 'promo_nazwa', etykieta: 'Nazwa promocji', atrybuty: 'maxlength="60"',
       podpowiedz: 'Np. „Zniżka dla stałego klienta”. Puste = opis z rabatu.' })}
@@ -318,19 +480,31 @@ function polaPromocjiNajmu(f, s) {
       </div>
       ${przelacznik(f, { nazwa: 'promo_zapisz', etykieta: 'Dodaj tę promocję do listy' })}`;
   }
-  const { wybrana } = promocjaNowegoNajmu(w, s);
+  html += polaGratis(f, 'promo_gratis');
   const najem = najemZFormularza(w, s);
   const normalna = parseKwota(w.amount_gr);
-  if (wybrana && najem && normalna > 0) {
-    const plan = planPromocji(najem, { normalnaGr: normalna, rabat: wybrana.rabat, okresy: wybrana.okresy });
-    if (plan) html += podgladPromocji(najem, plan, normalna);
-  }
-  return html;
+  const p = najem && normalna > 0 ? planNowegoNajmu(w, s, najem, normalna) : null;
+  return html + (p?.plan ? podgladPlanu(f, p.plan, normalna, p.miesiace) : '');
+}
+
+/** Plan promocji i dni gratis nowego najmu: { bledy, wybrana, plan, powod, miesiace }; plan null – najem bez promocji. */
+function planNowegoNajmu(w, s, najem, normalna) {
+  const { bledy, wybrana } = promocjaNowegoNajmu(w, s);
+  const g = czytajGratis({ gratis: w.promo_gratis, gratis_dni: w.promo_gratis_dni });
+  if (g.blad) bledy.promo_gratis_dni = g.blad;
+  const plan = Object.keys(bledy).length ? null : planPromocji(najem, { normalnaGr: normalna, rabat: wybrana?.rabat ?? 0,
+    okresy: wybrana?.okresy ?? 0, gratis: g.gratis });
+  const powod = wybrana?.nazwa ?? 'gratis na start';
+  return { bledy, wybrana, plan, powod, miesiace: plan ? harmonogramPromocji(najem, { plan, normalnaGr: normalna, powod }) : [] };
 }
 
 /** Podpowiedzi przy zmianie pól (8.6): stawka z cennika, dzień płatności z daty startu, PDF od razu sprawdzony. */
 function przyZmianieNajmu(nazwa, f, s, poprzednie = {}) {
   const w = f.wartosci;
+  kasujKwoty(nazwa, f);
+  // Start od 23. dnia z promocją: podpowiedź „gratis do końca miesiąca” – do zmiany jednym wyborem.
+  if (nazwa === 'promo_gratis') f.gratisWybrane = true;
+  if (!f.gratisWybrane && ['promo', 'start_on'].includes(nazwa)) w.promo_gratis = w.promo ? domyslneGratis(w.start_on) : '';
   if (nazwa === 'unit_id') {
     const stary = s.indeksy.jednostki.get(poprzednie.unit_id);
     const nowy = s.indeksy.jednostki.get(w.unit_id);
@@ -372,14 +546,14 @@ async function zapiszNajem(form, ctx) {
   }
   const wynik = walidujNajem(w, { indeksy: s.indeksy, ustawienia: ustawienia(s), plik: umowaPdf,
     przejmowany: przejecie && !przejecie.blad ? przejecie.najem : null });
-  const promocja = promocjaNowegoNajmu(w, s);
-  if (maBledy(ctx, w, { ...(wynik.bledy ?? {}), ...promocja.bledy, ...bledyPrzejecia })) return;
-  if (promocja.wybrana) {
-    // Stawka startowa → obniżona od startu + normalna od końca promocji (dwa wiersze rental_rates w tym samym pakiecie).
-    const najem = wynik.pakiet.rentals[0];
-    const normalna = wynik.pakiet.rental_rates[0].amount_gr;
-    const plan = planPromocji(najem, { normalnaGr: normalna, rabat: promocja.wybrana.rabat, okresy: promocja.wybrana.okresy });
-    const wiersze = wierszeStawek(najem.id, plan, normalna, promocja.wybrana.nazwa);
+  const nowyNajem = wynik.pakiet?.rentals?.[0];
+  const normalna = wynik.pakiet?.rental_rates?.[0]?.amount_gr;
+  const promocja = planNowegoNajmu(w, s, nowyNajem ?? najemZFormularza(w, s) ?? { start_on: dzisiaj(), end_on: null, billing_day: 20 }, normalna ?? 0);
+  const reczne = odczytajKwoty(f, promocja.miesiace);
+  if (maBledy(ctx, w, { ...(wynik.bledy ?? {}), ...promocja.bledy, ...reczne.bledy, ...bledyPrzejecia })) return;
+  if (promocja.plan) {
+    // Stawka startowa → [0 zł na dni gratis], obniżona, normalna od końca promocji (rental_rates w tym samym pakiecie).
+    const wiersze = wierszeStawek(nowyNajem.id, promocja.plan, normalna, promocja.powod);
     if (wymagajaMigracji013(wiersze) && !jestMigracja013(s.dane.rental_rates)) {
       maBledy(ctx, w, { promo: BRAK_MIGRACJI_013 });
       return;
@@ -404,7 +578,15 @@ async function zapiszNajem(form, ctx) {
       if (stary) ctx.scal({ rentals: [await ctx.db.zmien('rentals', stary.id, { end_on: stary.end_on ?? null })] });
       throw e;
     }
-    let komunikat = `Dodano najem ${jednostka.code}${promocja.wybrana ? ` z promocją „${promocja.wybrana.nazwa}”` : ''}`;
+    let komunikat = `Dodano najem ${jednostka.code}${promocja.wybrana ? ` z promocją „${promocja.wybrana.nazwa}”`
+      : promocja.plan ? ` (gratis do ${formatData(promocja.plan.gratisDo)})` : ''}`;
+    if (Object.keys(reczne.kwoty).length) {
+      try {
+        await zapiszKwotyMiesiecy(ctx, nowyNajem.id, promocja.miesiace, reczne.kwoty, POWOD_PROMOCJI);
+      } catch (e) {
+        komunikat += `, ale własne kwoty miesięcy nie zapisały się (${e.message})`;
+      }
+    }
     if (stary && !przejecie.wypowiedziany && przejecie.klient) {
       const nowy = s.indeksy.klienci.get(klientId)?.name ?? 'nowy klient';
       try {
@@ -508,7 +690,7 @@ async function zapiszStawke(form, ctx, ev) {
     ctx.scal({ rental_rates: await ctx.db.zapiszWiele('rental_rates', [wiersz], 'rental_id,valid_from') });
     // Komunikat jak w 12.2: „Nowa stawka G-03: 330 zł od okresu 15.07.2026”
     ctx.toast(`Nowa stawka ${k.jednostka?.code ?? ''}: ${formatZl(wiersz.amount_gr, { grosze: wiersz.amount_gr % 100 !== 0 })} od okresu ${formatData(podglad.pierwszyOkres)}`);
-    ctx.nawiguj(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
   });
 }
 
@@ -666,7 +848,7 @@ async function zapiszKoniec(form, ctx, ev) {
   await zapisz(ctx, async () => {
     ctx.scal(await ctx.db.zapiszPakiet(wynik.pakiet));
     ctx.toast(`Najem ${k.jednostka?.code ?? ''} zakończony ${formatData(w.end_on)}`);
-    ctx.nawiguj(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
   });
 }
 
@@ -747,7 +929,7 @@ async function zapiszKorekte(form, ctx) {
     const po = naleznosciNajmu(k.najem, { stawki: k.stawki, korekty: [...k.korekty, wiersz], dataStart: ustawienia(s).data_start, dzis: dzisiaj() })
       .find((n) => n.poczatek === wiersz.period_start);
     ctx.toast(`${k.jednostka?.code ?? ''} – ${nazwaMiesiaca(wiersz.period_start)}: ${po ? formatZl(po.kwotaGr) : formatZl(wiersz.amount_gr)}`);
-    ctx.nawiguj(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
   });
 }
 
@@ -768,34 +950,39 @@ function powodPromocji(s, id, { rabat, okresy }) {
   return p && Number(p.rabat) === rabat && Number(p.okresy) === okresy ? p.nazwa : `promocja ${opisWarunkow({ rabat, okresy })}`;
 }
 
-/** Wylicza promocję albo zwraca { bledy }. */
+/** Kwoty miesięcy wpisane razem z promocją i pozostałe zmiany kwot (obniżki, prąd) – te drugie zostają przy każdej zmianie promocji. */
+const kwotyPromocji = (k) => k.korekty.filter((x) => x.reason === POWOD_PROMOCJI);
+const inneKorekty = (k) => k.korekty.filter((x) => x.reason !== POWOD_PROMOCJI);
+
+/** Usuwa z bazy i ze stanu kwoty miesięcy należące do promocji (przed zapisem nowych warunków albo usunięciem promocji). */
+async function usunKwotyPromocji(ctx, k) {
+  const stare = kwotyPromocji(k);
+  for (const x of stare) await ctx.db.usun('charge_adjustments', x.id);
+  const ids = new Set(stare.map((x) => x.id));
+  const s = ctx.state;
+  if (ids.size) s.dane = { ...s.dane, charge_adjustments: s.dane.charge_adjustments.filter((x) => !ids.has(x.id)) };
+}
+
+/** Wylicza promocję albo zwraca { bledy }. Rabat 0 – same dni gratis. */
 function policzPromocje(w, k) {
-  const { bledy, rabat, okresy } = czytajWarunki(w);
+  const { bledy, rabat, okresy } = czytajWarunki(w, { bezRabatu: true });
   const normalna = parseKwota(w.normalna);
   if (normalna == null || normalna <= 0) bledy.normalna = 'Podaj normalną stawkę.';
   const od = /^\d{4}-\d{2}-\d{2}$/.test(w.od ?? '') ? w.od : null;
   if (!od) bledy.od = 'Podaj datę.';
   else if (od < k.najem.start_on) bledy.od = `Najem zaczyna się ${formatData(k.najem.start_on)}.`;
+  const g = czytajGratis(w);
+  if (g.blad) bledy.gratis_dni = g.blad;
+  if (rabat === 0 && !g.gratis && !g.blad) bledy.rabat = 'Podaj rabat albo wybierz dni gratis.';
   if (Object.keys(bledy).length) return { bledy };
 
-  const plan = planPromocji(k.najem, { normalnaGr: normalna, rabat, okresy, od });
-  if (!plan) return { bledy: { od: 'Najem kończy się przed tą datą.' } };
-  return { bledy, normalna, rabat, okresy, poczatek: plan.poczatek, koniecPromocji: plan.koniec, promocyjna: plan.promocyjnaGr, plan };
-}
-
-/**
- * Podgląd promocji: „gratis do 30.11.2026, 100 zł od 01.12.2026 do 31.01.2027”, „potem 200 zł od 01.02.2027”
- * i kwoty w kolejnych miesiącach (z podziałem miesiąca, gdy normalna stawka zaczyna się w jego trakcie).
- */
-function podgladPromocji(najem, plan, normalna, stawki = []) {
-  const zakres = plan.promocjaOd
-    ? `${formatZl(plan.promocyjnaGr)} od ${formatData(plan.promocjaOd)}${plan.koniec ? ` do ${formatData(dodajDni(plan.koniec, -1))}` : ''}` : '';
-  const miesiace = harmonogramPromocji(najem, { plan, normalnaGr: normalna, stawki });
-  return `<div class="podglad" role="status">
-      <strong>${[plan.gratisDo ? `gratis ${formatData(plan.poczatek)} – ${formatData(plan.gratisDo)}` : '', zakres].filter(Boolean).join(', ')}</strong>
-      <span>${plan.koniec ? `potem ${formatZl(normalna)} od ${formatData(plan.koniec)}` : 'najem kończy się w trakcie promocji'} · ${
-  esc(OPIS_WARIANTU[plan.wariant] ?? '')}</span>
-      ${miesiace.length ? listaMiesiecy(miesiace) : ''}</div>`;
+  const plan = planPromocji(k.najem, { normalnaGr: normalna, rabat, okresy, od, gratis: g.gratis });
+  if (!plan) {
+    return { bledy: (k.najem.period_months ?? 1) !== 1 && !rabat ? { gratis_dni: 'Dni gratis działają tylko przy okresie miesięcznym.' }
+      : { od: 'Najem kończy się przed tą datą.' } };
+  }
+  const miesiace = harmonogramPromocji(k.najem, { plan, normalnaGr: normalna, stawki: k.stawki, korekty: inneKorekty(k) });
+  return { bledy, normalna, rabat, okresy, poczatek: plan.poczatek, koniecPromocji: plan.koniec, promocyjna: plan.promocyjnaGr, plan, miesiace };
 }
 
 /** Opcje listy promocji (Ustawienia → Promocje). */
@@ -806,32 +993,72 @@ function formularzPromocji(s, k) {
   const obecna = stawkaNaDzien(k.stawki, najemTrwa(k.najem, dzien) ? dzien : k.najem.start_on);
   const cennik = k.jednostka?.list_price_gr ?? null;
   const pierwsza = listaPromocji(ustawienia(s))[0];
-  const f = stanFormularza(s, `najmy/${k.najem.id}/promocja`, () => ({
+  // Najem ma już promocję – formularz otwiera się z jej warunkami, żeby wystarczyło je poprawić.
+  const obecnaPromocja = warunkiPromocji(k.najem, k.stawki);
+  const f = stanFormularza(s, `najmy/${k.najem.id}/promocja`, () => (obecnaPromocja ? {
+    szablon: listaPromocji(ustawienia(s)).find((x) => Number(x.rabat) === obecnaPromocja.rabat && Number(x.okresy) === obecnaPromocja.okresy)?.id ?? '',
+    normalna: kwotaDoPola(obecnaPromocja.normalnaGr), rabat: String(obecnaPromocja.rabat).replace('.', ','),
+    okresy: String(obecnaPromocja.okresy), od: obecnaPromocja.od, gratis: obecnaPromocja.gratis, gratis_dni: obecnaPromocja.gratis_dni,
+  } : {
+    gratis: domyslneGratis(k.najem.start_on), gratis_dni: '',
     szablon: pierwsza?.id ?? '', normalna: kwotaDoPola(Math.max(cennik ?? 0, obecna ?? 0) || null),
     rabat: String(pierwsza?.rabat ?? 50), okresy: String(pierwsza?.okresy ?? 2), od: k.najem.start_on,
   }));
   const p = policzPromocje(f.wartosci, k);
-  const podglad = p.plan ? podgladPromocji(k.najem, p.plan, p.normalna, k.stawki) : '';
+  // Pierwsze otwarcie: kwoty wpisane wcześniej razem z promocją pokazują się jako własne kwoty miesięcy.
+  if (!f.reczne) {
+    f.reczne = Object.fromEntries(kwotyPromocji(k).flatMap((x) => {
+      const m = p.miesiace?.find((n) => x.period_start >= n.poczatek && x.period_start <= n.koniec);
+      return m ? [[m.poczatek, kwotaDoPola(Math.max(0, m.bazowaGr + m.korektaGr + x.amount_gr))]] : [];
+    }));
+  }
+  const podglad = p.plan ? podgladPlanu(f, p.plan, p.normalna, p.miesiace) : '';
   return `${naglowekNajmu(s, k)}
     ${formularz(f, {
-    nazwa: 'promocja', przycisk: 'Zapisz promocję',
+    nazwa: 'promocja', przycisk: obecnaPromocja ? 'Zapisz zmiany' : 'Zapisz promocję',
     anuluj: k.klient ? `#/klienci/${encodeURIComponent(k.klient.id)}` : '#/klienci',
-    uwaga: 'Promocja zapisze się jako stawki w historii najmu. Stawki wpisane na czas promocji (także promocja liczona '
-      + 'wcześniej według starej reguły) zostaną zastąpione.',
+    uwaga: '',
     tresc: `
       ${wybor(f, { nazwa: 'szablon', etykieta: 'Promocja', opcje: opcjePromocji(s), pusta: 'Własne warunki', odswiez: true,
     podpowiedz: 'Listę zmienisz w Ustawieniach → Promocje.' })}
       <div class="pola-w-rzedzie">
         ${pole(f, { nazwa: 'normalna', etykieta: 'Normalna stawka (zł)', typ: 'kwota', wymagane: true, odswiez: true,
     podpowiedz: cennik ? `Cena z cennika: ${formatZl(cennik)}` : null })}
-        ${pole(f, { nazwa: 'rabat', etykieta: 'Rabat (%)', wymagane: true, odswiez: true, atrybuty: 'inputmode="decimal"' })}
+        ${pole(f, { nazwa: 'rabat', etykieta: 'Rabat (%)', wymagane: true, odswiez: true, atrybuty: 'inputmode="decimal"',
+    podpowiedz: '0 = same dni gratis.' })}
       </div>
       <div class="pola-w-rzedzie">
         ${pole(f, { nazwa: 'okresy', etykieta: 'Ile miesięcy', wymagane: true, odswiez: true, atrybuty: 'inputmode="numeric"' })}
-        ${pole(f, { nazwa: 'od', etykieta: 'Od dnia', typ: 'date', wymagane: true, odswiez: true,
-    podpowiedz: '1.–10.: od początku tego miesiąca; 11.–22.: od tego dnia; od 23.: do końca miesiąca gratis, rabat od następnego.' })}
-      </div>${podglad}`,
+        ${pole(f, { nazwa: 'od', etykieta: 'Od dnia', typ: 'date', wymagane: true, odswiez: true })}
+      </div>
+      ${polaGratis(f, 'gratis')}
+      ${podglad}
+      ${obecnaPromocja ? '<p><button type="button" class="link-btn" data-akcja="usun-promocje">Usuń promocję z tego najmu</button></p>' : ''}`,
   })}`;
+}
+
+/**
+ * Usuwa ostatnią promocję: jej stawki (gratis, obniżona, „koniec promocji”) znikają, od początku promocji obowiązuje normalna stawka.
+ * Kwoty wpisane razem z promocją też znikają; pozostałe zmiany kwot (obniżki, prąd) zostają.
+ */
+async function usunPromocje(_el, ctx) {
+  const s = ctx.state;
+  const k = kontekstNajmu(s, s.ui.parametr);
+  const p = k && warunkiPromocji(k.najem, k.stawki)?.promocja;
+  if (!p) return;
+  await zapisz(ctx, async () => {
+    const [pierwsza, ...reszta] = p.wiersze;
+    const koniec = k.stawki.find((st) => st.reason === KONIEC_PROMOCJI && p.do && st.valid_from === dodajDni(p.do, 1) && st.amount_gr === p.regularnaGr);
+    const doUsuniecia = [...reszta, koniec].filter(Boolean);
+    const zmieniona = await ctx.db.zmien('rental_rates', pierwsza.id, { amount_gr: p.regularnaGr, reason: 'stawka bez promocji' });
+    for (const st of doUsuniecia) await ctx.db.usun('rental_rates', st.id);
+    const usuniete = new Set(doUsuniecia.map((st) => st.id));
+    s.dane = { ...s.dane, rental_rates: s.dane.rental_rates.filter((st) => !usuniete.has(st.id)) };
+    await usunKwotyPromocji(ctx, k);
+    ctx.scal({ rental_rates: [zmieniona] });
+    ctx.toast(`${k.jednostka?.code ?? 'Najem'}: promocja usunięta, stawka ${formatZl(p.regularnaGr)} od ${formatData(p.od)}`);
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+  });
 }
 
 async function zapiszPromocje(form, ctx) {
@@ -839,8 +1066,9 @@ async function zapiszPromocje(form, ctx) {
   const k = kontekstNajmu(s, s.ui.parametr);
   const w = wartosciFormularza(form);
   const p = policzPromocje(w, k);
-  if (maBledy(ctx, w, p.bledy)) return;
-  const wiersze = wierszeStawek(k.najem.id, p.plan, p.normalna, powodPromocji(s, w.szablon, p));
+  const reczne = p.plan ? odczytajKwoty(s.ui.form, p.miesiace) : { bledy: {}, kwoty: {} };
+  if (maBledy(ctx, w, { ...p.bledy, ...reczne.bledy })) return;
+  const wiersze = wierszeStawek(k.najem.id, p.plan, p.normalna, p.rabat ? powodPromocji(s, w.szablon, p) : 'gratis');
   if (wymagajaMigracji013(wiersze) && !jestMigracja013(s.dane.rental_rates)) {
     maBledy(ctx, w, { od: BRAK_MIGRACJI_013 });
     return;
@@ -848,19 +1076,31 @@ async function zapiszPromocje(form, ctx) {
   await zapisz(ctx, async () => {
     // Stawki wpisane w trakcie promocji (po jej początku, przed końcem) – usuwamy, żeby nie nadpisały rabatu.
     // Także „koniec promocji” z wcześniejszego wyliczenia (stara reguła) do 3 miesięcy po nowym końcu.
+    // Poprawiana promocja: jej dotychczasowe stawki też (mogła zaczynać się wcześniej albo trwać dłużej).
     const daty = new Set(wiersze.map((x) => x.valid_from));
+    const stara = warunkiPromocji(k.najem, k.stawki)?.promocja;
+    const stareWiersze = new Set(stara ? [...stara.wiersze, k.stawki.find((st) => st.reason === KONIEC_PROMOCJI && stara.do
+      && st.valid_from === dodajDni(stara.do, 1))].filter(Boolean).map((st) => st.id) : []);
+    const nachodzi = stara && (!stara.do || stara.do >= p.poczatek) && (!p.koniecPromocji || stara.od < p.koniecPromocji);
     const poKoncu = p.koniecPromocji ? dodajMiesiace(p.koniecPromocji, 3) : null;
-    const wSrodku = k.stawki.filter((st) => !daty.has(st.valid_from) && st.valid_from > p.poczatek
-      && ((!p.koniecPromocji || st.valid_from < p.koniecPromocji)
-        || (st.reason === KONIEC_PROMOCJI && st.valid_from <= poKoncu)));
+    const wSrodku = k.stawki.filter((st) => !daty.has(st.valid_from) && ((nachodzi && stareWiersze.has(st.id))
+      || (st.valid_from > p.poczatek && ((!p.koniecPromocji || st.valid_from < p.koniecPromocji)
+        || (st.reason === KONIEC_PROMOCJI && st.valid_from <= poKoncu)))));
+    // Najem musi mieć stawkę od startu: gdy promocja przesuwa się na później, do jej początku obowiązuje normalna stawka.
+    if (p.poczatek > k.najem.start_on && !k.stawki.some((st) => st.valid_from <= k.najem.start_on && !wSrodku.includes(st))) {
+      wiersze.unshift({ rental_id: k.najem.id, valid_from: k.najem.start_on, amount_gr: p.normalna, reason: 'stawka przed promocją', from_day: false });
+    }
     for (const st of wSrodku) await ctx.db.usun('rental_rates', st.id);
     const zapisane = await ctx.db.zapiszWiele('rental_rates', wiersze, 'rental_id,valid_from');
     const usuniete = new Set(wSrodku.map((st) => st.id));
     s.dane = { ...s.dane, rental_rates: s.dane.rental_rates.filter((st) => !usuniete.has(st.id)) };
     ctx.scal({ rental_rates: zapisane });
-    ctx.toast(`Promocja ${k.jednostka?.code ?? ''}: ${formatZl(p.promocyjna)} od ${formatData(p.plan.promocjaOd ?? p.poczatek)}${
+    await usunKwotyPromocji(ctx, k);
+    await zapiszKwotyMiesiecy(ctx, k.najem.id, p.miesiace, reczne.kwoty, POWOD_PROMOCJI);
+    ctx.toast(`Promocja ${k.jednostka?.code ?? ''}: ${p.rabat ? `${formatZl(p.promocyjna)} od ${formatData(p.plan.promocjaOd ?? p.poczatek)}`
+      : `gratis do ${formatData(p.plan.gratisDo)}`}${
       p.koniecPromocji ? `, normalnie od ${formatData(p.koniecPromocji)}` : ''}`);
-    ctx.nawiguj(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
+    ctx.wroc(k.klient ? `klienci/${encodeURIComponent(k.klient.id)}` : 'klienci');
   });
 }
 
@@ -868,6 +1108,7 @@ const FORMULARZE = {
   stawka: { tytul: 'Zmiana stawki', render: formularzStawki },
   koniec: { tytul: 'Zakończenie najmu', render: formularzKonca },
   korekta: { tytul: 'Zmiana kwoty miesiąca', render: formularzKorekty },
+  kwoty: { tytul: 'Kwoty miesięcy', render: formularzKwot },
   promocja: { tytul: 'Promocja', render: formularzPromocji },
   platnosc: { tytul: 'Gdzie płaci', render: formularzPlatnosci },
 };
@@ -937,6 +1178,7 @@ export default {
         ctx.toast(e.message);
       }
     },
+    'usun-promocje': usunPromocje,
     'zaznacz-wszystkie'(el, ctx) {
       zaznaczWszystkie(el, ctx, true);
     },
@@ -945,10 +1187,13 @@ export default {
     },
   },
 
+  zmiany: { 'kwota-miesiaca': wpisanaKwota },
+
   przyZmianie: {
     najem: przyZmianieNajmu,
     /** Wybór promocji z listy wpisuje jej rabat i liczbę okresów. */
     promocja(nazwa, f, s) {
+      kasujKwoty(nazwa, f);
       if (nazwa !== 'szablon') return;
       const p = listaPromocji(ustawienia(s)).find((x) => x.id === f.wartosci.szablon);
       if (p) Object.assign(f.wartosci, { rabat: String(p.rabat).replace('.', ','), okresy: String(p.okresy) });
@@ -967,6 +1212,7 @@ export default {
     podwyzka: zapiszPodwyzke,
     koniec: zapiszKoniec,
     korekta: zapiszKorekte,
+    kwoty: zapiszKwoty,
     promocja: zapiszPromocje,
     platnosc: zapiszPlatnosc,
   },

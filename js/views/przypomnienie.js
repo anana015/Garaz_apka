@@ -95,7 +95,7 @@ export const formularzeprzypomnienia = {
       });
       ctx.scal({ client_notes: [n] });
       ctx.toast('Zapisano przypomnienie w historii kontaktu');
-      ctx.nawiguj(`klienci/${encodeURIComponent(klient.id)}`);
+      ctx.wroc(`klienci/${encodeURIComponent(klient.id)}`);
     });
   },
 };

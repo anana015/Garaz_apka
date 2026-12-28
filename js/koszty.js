@@ -2,6 +2,7 @@
 // ryczałt przypadający na zakres dat i zysk = przychód − koszty − ryczałt (także na jednostkę i typ).
 // Przy ryczałcie koszty nie zmniejszają podatku – zysk jest wskaźnikiem do zarządzania, nie do rozliczeń z urzędem.
 
+import { przychodFV } from './statystyki.js';
 import { daneGrupy, GRUPY_RYCZALTU, ryczaltOd } from './podatek.js';
 import { normalizujTekst } from './utils.js';
 
@@ -64,7 +65,7 @@ export function ryczaltZakresu(dane, od, doDnia, ustawienia) {
 
 /**
  * Zysk w zakresie dat.
- * Całość: przychód kasowy (wpłaty czynsz + inne przychody) − koszty − ryczałt.
+ * Całość: przychód kasowy (wpłaty czynsz + inne przychody; fvGr – część z faktur) − koszty − ryczałt.
  * Na jednostkę: opłacone należności jej najmów z terminem w zakresie (jak w Raportach) − koszty przypisane do
  * jednostki − udział w kosztach wspólnych i w ryczałcie (oba proporcjonalnie do przychodu jednostki).
  * @param {object} dane state.dane
@@ -73,6 +74,7 @@ export function ryczaltZakresu(dane, od, doDnia, ustawienia) {
 export function zyskZakresu(dane, { od, do: doDnia, ustawienia, pozycje = [] }) {
   const przychodGr = dane.payments.filter((w) => PRZYCHOD.has(w.kind) && w.booked_on >= od && w.booked_on <= doDnia)
     .reduce((x, w) => x + w.amount_gr, 0);
+  const fvGr = przychodFV(dane.payments, od, doDnia);
   const koszty = kosztyZakresu(dane.expenses, od, doDnia);
   const kosztyGr = koszty.reduce((x, e) => x + e.amount_gr, 0);
   const ryczaltGr = ryczaltZakresu(dane, od, doDnia, ustawienia);
@@ -104,7 +106,7 @@ export function zyskZakresu(dane, { od, do: doDnia, ustawienia, pozycje = [] }) 
   });
 
   return {
-    przychodGr, kosztyGr, ryczaltGr, zyskGr: przychodGr - kosztyGr - ryczaltGr,
+    przychodGr, fvGr, kosztyGr, ryczaltGr, zyskGr: przychodGr - kosztyGr - ryczaltGr,
     wgKategorii, wspolneGr, naJednostke,
   };
 }

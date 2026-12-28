@@ -73,7 +73,7 @@ export function planZapamietania(wplata, klientId, payers = []) {
 
 /** Pozostałe wpłaty „Do przypisania”, które pasują do zapamiętanego płatnika. */
 export function pasujaceDoPlatnika(platnik, wplaty, pominId = null) {
-  return wplaty.filter((w) => w.id !== pominId && w.kind === 'czynsz' && !w.client_id && w.method === 'przelew'
+  return wplaty.filter((w) => w.id !== pominId && w.kind === 'czynsz' && !w.client_id && w.method !== 'gotowka'
     && (platnik.account ? w.payer_account === platnik.account
       : (() => { const n = kluczNazwy(w.counterparty); return n && (n === platnik.name_key || n.includes(platnik.name_key)); })()));
 }

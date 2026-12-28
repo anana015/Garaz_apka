@@ -4,7 +4,7 @@
 // Gdy bledy jest pusty, wynik zawiera gotowy wiersz albo pakiet dla db.zapiszPakiet().
 
 import { TYPY_JEDNOSTEK, bezKaucji } from './config.js';
-import { MIEJSCA_PLATNOSCI, stawkaNaDzien } from './dane.js';
+import { FORMY_WPLAT, MIEJSCA_PLATNOSCI, naKonto, stawkaNaDzien } from './dane.js';
 import { doPelnychZlotych, naleznosciNajmu, pierwszyOkresOd } from './okresy.js';
 import {
   czytajDate, dodajDni, formatData, formatZl, normalizujTekst, noweId as losoweId, oczyscNip, oczyscRachunek,
@@ -12,7 +12,7 @@ import {
 } from './utils.js';
 
 export const LIMIT_PDF = 10 * 1024 * 1024;   // 8.6: PDF do 10 MB
-export const BANKI = Object.freeze({ nest: 'Nest Bank', pekao: 'Pekao', pko: 'PKO BP', alior: 'Alior', millennium: 'Millennium', inny: 'Inny bank' });
+export const BANKI = Object.freeze({ nest: 'Nest Bank', pekao: 'Pekao', pko: 'PKO BP', alior: 'Alior', millennium: 'Millennium', erste: 'Erste', inny: 'Inny bank' });
 export const OKRESY_ROZLICZENIOWE = Object.freeze([1, 3, 6, 12]);
 export const TRYBY_STAWKI = Object.freeze({ kwota: 'Nowa kwota', procent: '+ procent', zl: '+ kwota' });
 export const POWODY_ZATRZYMANIA = Object.freeze({
@@ -571,7 +571,7 @@ export function walidujKonto(w, { konta = [], id = null } = {}) {
     if (!iban) bledy.iban = 'Numer rachunku musi mieć 26 cyfr.';
     else if (konta.some((k) => k.id !== id && k.iban === iban)) bledy.iban = 'To konto jest już dodane.';
   }
-  return { bledy, wiersz: { name, bank: w.bank, iban, archived: zaznaczone(w.archived) } };
+  return { bledy, wiersz: { name, bank: w.bank, iban, archived: zaznaczone(w.archived), invoices: zaznaczone(w.invoices) } };
 }
 
 // ---------------------------------------------------------------------
@@ -631,35 +631,58 @@ export function walidujWplateRyczaltu(w, { rok, q, grupa = 'pozostale', dzis }) 
   return { bledy, wiersz: { year: rok, quarter: q, grupa, paid_on, amount_gr } };
 }
 
-/**
- * @param {object} w pola: booked_on, client_id, amount_gr, kind, note
- * @param {{ klienci?: Map, dataStart?: string, dzis: string }} kontekst
- */
-export function walidujGotowke(w, { klienci = new Map(), konta = new Map(), najmyKlienta = new Map(), dataStart = null, dzis }) {
-  const bledy = {};
-  const booked_on = data(w, 'booked_on', bledy, { wymagana: true, etykieta: 'datę wpłaty' });
-  if (booked_on && booked_on > dzis) bledy.booked_on = 'Data wpłaty nie może być w przyszłości.';
-  else if (booked_on && dataStart && booked_on < dataStart) {
-    bledy.booked_on = `Data przed startem danych (${formatData(dataStart)}) – takie wpłaty są w saldzie otwarcia.`;
+/** Najwcześniejsza data wpłaty i ile lat w przód – chroni tylko przed literówką w roku. */
+const NAJWCZESNIEJSZA_WPLATA = '2015-01-01';
+const LATA_W_PRZOD = 2;
+
+/** Data wpłaty: dowolna przeszła i przyszła (prośba 28.12.2026); odrzuca tylko rok, który wygląda na literówkę. */
+function dataWplaty(w, bledy, dzis) {
+  const dzien = data(w, 'booked_on', bledy, { wymagana: true, etykieta: 'datę wpłaty' });
+  if (dzien && (dzien < NAJWCZESNIEJSZA_WPLATA || Number(dzien.slice(0, 4)) > Number(dzis.slice(0, 4)) + LATA_W_PRZOD)) {
+    bledy.booked_on = 'Sprawdź rok w dacie.';
   }
-  const client_id = tekst(w.client_id);
-  if (!client_id) bledy.client_id = 'Wybierz klienta.';
-  else if (!klienci.has(client_id)) bledy.client_id = 'Nie ma takiego klienta.';
-  const amount_gr = kwota(w, 'amount_gr', bledy, { wymagana: true, dodatnia: true });
-  const kind = w.kind in RODZAJE_GOTOWKI ? w.kind : 'czynsz';
-  const note = lubNull(w.note);
-  if (note && note.length > 500) bledy.note = 'Najwyżej 500 znaków.';
-  // Przelew wpisany ręcznie (np. po 20., zanim pobierze się wyciąg): konto wymagane – od niego zależą limity VAT.
-  const method = w.method === 'przelew' ? 'przelew' : 'gotowka';
+  return dzien;
+}
+
+/**
+ * Forma, konto, tytuł, kwota i data – wspólne dla wpłaty wpisanej ręcznie i poprawiania wpłaty z wyciągu.
+ * Konto wymagane przy przelewie i BLIK (od niego zależą liczniki ryczałtu i limity VAT), przy FV – opcjonalne.
+ */
+export function walidujDaneWplaty(w, { konta = new Map(), dzis, zwrot = false }) {
+  const bledy = {};
+  const booked_on = dataWplaty(w, bledy, dzis);
+  let amount_gr = kwota(w, 'amount_gr', bledy, { wymagana: true, dodatnia: true });
+  if (zwrot && amount_gr != null) amount_gr = -amount_gr;
+  const method = w.method in FORMY_WPLAT ? w.method : 'gotowka';
   let bank_account_id = null;
   let title = null;
-  if (method === 'przelew') {
+  if (method !== 'gotowka') {
     bank_account_id = tekst(w.bank_account_id) || null;
-    if (!bank_account_id) bledy.bank_account_id = 'Wybierz konto, na które wpłynął przelew.';
-    else if (!konta.has(bank_account_id)) bledy.bank_account_id = 'Nie ma takiego konta.';
+    if (!bank_account_id && naKonto(method)) {
+      bledy.bank_account_id = method === 'blik' ? 'Wybierz konto, na które wpłynął BLIK.' : 'Wybierz konto, na które wpłynął przelew.';
+    } else if (bank_account_id && !konta.has(bank_account_id)) bledy.bank_account_id = 'Nie ma takiego konta.';
     title = lubNull(w.title);
     if (title && title.length > 140) bledy.title = 'Najwyżej 140 znaków.';
   }
+  return { bledy, wiersz: { booked_on, amount_gr, method, bank_account_id, title } };
+}
+
+/** „Za miesiąc” z formularza: RRRR-MM-01 albo null (automatycznie). Dotyczy tylko czynszu przypisanego do klienta. */
+export const zaMiesiacWplaty = (w, kind) => (kind === 'czynsz' && /^\d{4}-(0[1-9]|1[0-2])-01$/.test(w.for_month ?? '') ? w.for_month : null);
+
+/**
+ * Wpłata wpisana ręcznie: gotówka, przelew, BLIK albo FV.
+ * @param {object} w pola: booked_on, client_id, amount_gr, kind, note, method, bank_account_id, title, rental_id, for_month
+ * @param {{ klienci?: Map, konta?: Map, najmyKlienta?: Map, dzis: string }} kontekst
+ */
+export function walidujGotowke(w, { klienci = new Map(), konta = new Map(), najmyKlienta = new Map(), dzis }) {
+  const { bledy, wiersz } = walidujDaneWplaty(w, { konta, dzis });
+  const client_id = tekst(w.client_id);
+  if (!client_id) bledy.client_id = 'Wybierz klienta.';
+  else if (!klienci.has(client_id)) bledy.client_id = 'Nie ma takiego klienta.';
+  const kind = w.kind in RODZAJE_GOTOWKI ? w.kind : 'czynsz';
+  const note = lubNull(w.note);
+  if (note && note.length > 500) bledy.note = 'Najwyżej 500 znaków.';
   // Za jednostkę (opcjonalnie): najem tego klienta; puste = automatycznie od najstarszej należności.
   let rental_id = tekst(w.rental_id) || null;
   if (rental_id && !(najmyKlienta.get(client_id) ?? []).some((n) => n.id === rental_id)) {
@@ -670,8 +693,8 @@ export function walidujGotowke(w, { klienci = new Map(), konta = new Map(), najm
   return {
     bledy,
     wiersz: {
-      booked_on, client_id: client_id || null, amount_gr, kind, note, title, rental_id,
-      method, bank_account_id, match_method: 'reczne', match_confirmed: true,
+      ...wiersz, client_id: client_id || null, kind, note, rental_id, for_month: zaMiesiacWplaty(w, kind),
+      match_method: 'reczne', match_confirmed: true,
     },
   };
 }

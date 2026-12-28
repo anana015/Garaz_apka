@@ -14,7 +14,7 @@ import { etykietaKwartalu, GRUPY_RYCZALTU, kwartalyDoZaplaty, nazwaGrupy } from 
 import { dodajDni, esc, dzisiaj, etykietaMiesiaca, formatZl, formatData, kluczMiesiaca, odmiana, roznicaDni } from '../utils.js';
 import { koniecUmowy } from './jednostki.js';
 import { zalegajacy } from './przypomnienia.js';
-import { ustawienia, wplatyDoPrzypisania } from './wspolne.js';
+import { daneDoDzis, ustawienia, wplatyDoPrzypisania } from './wspolne.js';
 
 const dni = (n) => `${n} ${n === 1 ? 'dzień' : 'dni'}`;
 
@@ -127,7 +127,7 @@ export function doZrobienia(s, dzis = dzisiaj(), { zZadaniami = false } = {}) {
   }
 
   // Ryczałt: po terminie – pilne; najbliższy do zapłaty – na 7 dni przed terminem „dziś”, wcześniej „wkrótce”.
-  const ryczalt = kwartalyDoZaplaty(s.dane, { dzis, ustawienia: u });
+  const ryczalt = kwartalyDoZaplaty(daneDoDzis(s), { dzis, ustawienia: u });
   for (const g of GRUPY_RYCZALTU) {
     const wGrupie = ryczalt.filter((k) => k.grupa === g.id);
     const zalegle = wGrupie.filter((k) => k.status !== 'do_zaplaty');
@@ -144,7 +144,7 @@ export function doZrobienia(s, dzis = dzisiaj(), { zZadaniami = false } = {}) {
   }
 
   // Limity VAT: od 80% – wkrótce, od 95% i po przekroczeniu – pilne.
-  for (const l of limityVat(s.dane, { rok: Number(dzis.slice(0, 4)), dzis, limitGr: u.vat_limit_gr })) {
+  for (const l of limityVat(daneDoDzis(s), { rok: Number(dzis.slice(0, 4)), dzis, limitGr: u.vat_limit_gr })) {
     if (l.udzial < PROGI_VAT[0] && !l.przekroczono) continue;
     dodaj(l.przekroczono || l.udzial >= PROGI_VAT[1] ? 0 : 2, l.przekroczono
       ? `Limit VAT przekroczony (${esc(l.nazwa)}) ${formatData(l.dataPrzekroczenia)}`

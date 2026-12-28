@@ -16,14 +16,14 @@ import {
 } from '../utils.js';
 import { zyskZakresu, nazwaKategorii } from '../koszty.js';
 import {
-  brakujaceWplatyMiesiecy, lataDanych, limityVat, porownanieLat, przychodKasowy, przychodMiesiecznie, PROGI_VAT, wiekowanie,
+  brakujaceWplatyMiesiecy, fakturyKlientow, lataDanych, limityVat, porownanieLat, przychodFV, przychodKasowy, przychodMiesiecznie, PROGI_VAT, wiekowanie,
   zakresOkresu,
 } from '../statystyki.js';
 import { doCsv } from '../csv.js';
 import { pobierzPlik } from '../ui.js';
 import { walidujWplateRyczaltu } from '../walidacja.js';
 import {
-  opisProgu, pobierzEksport, pokazTerminowosc, rozliczeniaKlientow, ustawienia, wyborMiesiaca, pokazWybranyMiesiac,
+  daneDoDzis, opisProgu, pobierzEksport, pokazTerminowosc, rozliczeniaKlientow, saFaktury, ustawienia, wyborMiesiaca, pokazWybranyMiesiac,
 } from './wspolne.js';
 
 const MIN_PELNYCH_MIESIECY = 2;   // 9 i 12.3
@@ -48,34 +48,81 @@ function naleznosciZakresu(s, od, doDnia) {
   return wynik;
 }
 
+/** Słupki miesięcy; przy fakturach słupek ma dwie części (najem na dole, FV na górze), legendę i tabelę z kwotami. */
+function wykresPrzychodu(miesiace, podzial) {
+  if (miesiace.length < 2) return '';
+  const max = Math.max(1, ...miesiace.map((m) => m.wplynelo));
+  const najem = (m) => m.wplynelo - m.fv;
+  const opis = (m) => `${etykietaMiesiaca(m.klucz)}: ${podzial
+    ? `najem ${formatZl(najem(m))}, faktury ${formatZl(m.fv)}, razem ${formatZl(m.wplynelo)}` : formatZl(m.wplynelo)}`;
+  const slupek = (m) => (podzial
+    ? `<span class="slupek podzielony" style="height:${((Math.max(0, m.wplynelo) / max) * 100).toFixed(1)}%">${
+      m.fv > 0 ? `<span class="fv" style="flex-grow:${m.fv}"></span>` : ''}${
+      najem(m) > 0 ? `<span class="najem" style="flex-grow:${najem(m)}"></span>` : ''}</span>`
+    : `<span class="slupek" style="height:${((m.wplynelo / max) * 100).toFixed(1)}%"></span>`);
+  const legenda = podzial ? `<ul class="legenda" aria-hidden="true"><li><span class="probka najem"></span>Najem (bez faktur)</li>
+      <li><span class="probka fv"></span>Faktury (FV)</li></ul>` : '';
+  const tabela = podzial ? `<details class="wiecej-danych"><summary>Kwoty w miesiącach</summary>
+      <div class="tabela-przewijana"><table class="tabela"><thead><tr><th scope="col">Miesiąc</th><th scope="col" class="kwota">Najem</th>
+        <th scope="col" class="kwota">FV</th><th scope="col" class="kwota">Razem</th></tr></thead>
+      <tbody>${miesiace.map((m) => `<tr><th scope="row">${MIESIACE_KROTKO[Number(m.klucz.slice(5)) - 1]} ${m.klucz.slice(0, 4)}</th><td class="kwota">${formatZl(najem(m), { grosze: false })}</td>
+        <td class="kwota">${formatZl(m.fv, { grosze: false })}</td><td class="kwota">${formatZl(m.wplynelo, { grosze: false })}</td></tr>`).join('')}
+      </tbody></table></div></details>` : '';
+  return `${legenda}<ul class="slupki" aria-label="Wpłynęło w kolejnych miesiącach">${miesiace.map((m) => `
+    <li title="${esc(opis(m))}">${slupek(m)}
+      <span class="maly">${MIESIACE_KROTKO[Number(m.klucz.slice(5)) - 1]}</span>
+      <span class="sr-only">${esc(opis(m))}</span></li>`).join('')}</ul>${tabela}`;
+}
+
 function kartaPrzychodu(s, z) {
   const dzis = dzisiaj();
   const doDnia = z.do < dzis ? z.do : dzis;
-  const wplynelo = przychodKasowy(s.dane.payments, z.od, z.do);
+  const wplaty = daneDoDzis(s).payments;
+  const wplynelo = przychodKasowy(wplaty, z.od, z.do);
+  const fv = przychodFV(wplaty, z.od, z.do);
+  const podzial = saFaktury(s);
   const naleznosci = naleznosciZakresu(s, z.od, doDnia);
   const nalezne = naleznosci.reduce((x, p) => x + p.kwotaGr, 0);
   const pokryte = naleznosci.reduce((x, p) => x + Math.min(p.zaplaconoGr, p.kwotaGr), 0);
-  const miesiace = przychodMiesiecznie(s.dane.payments, z.od, z.do);
+  const miesiace = przychodMiesiecznie(wplaty, z.od, z.do);
   const gotowka = miesiace.reduce((x, m) => x + m.gotowka, 0);
-  const max = Math.max(1, ...miesiace.map((m) => m.wplynelo));
-  const slupki = miesiace.length > 1 ? `<ul class="slupki" aria-label="Wpłynęło w kolejnych miesiącach">${miesiace.map((m) => `
-    <li title="${esc(`${etykietaMiesiaca(m.klucz)}: ${formatZl(m.wplynelo)}`)}">
-      <span class="slupek" style="height:${((m.wplynelo / max) * 100).toFixed(1)}%"></span>
-      <span class="maly">${MIESIACE_KROTKO[Number(m.klucz.slice(5)) - 1]}</span>
-      <span class="sr-only">${formatZl(m.wplynelo)}</span></li>`).join('')}</ul>` : '';
+  const wTymGotowka = `<dt class="wyciszony">&nbsp;&nbsp;w tym gotówka</dt><dd class="kwota wyciszony">${formatZl(gotowka)}</dd>`;
   return `<dl class="opis-pol">
-      <dt>Wpłynęło</dt><dd class="kwota"><strong>${formatZl(wplynelo)}</strong></dd>
-      <dt>w tym gotówka</dt><dd class="kwota">${formatZl(gotowka)}</dd>
+      ${podzial ? `<dt>Najem (bez faktur)</dt><dd class="kwota"><strong>${formatZl(wplynelo - fv)}</strong></dd>
+      ${wTymGotowka}
+      <dt>Faktury (FV)</dt><dd class="kwota"><strong>${formatZl(fv)}</strong></dd>
+      <dt>Razem wpłynęło</dt><dd class="kwota">${formatZl(wplynelo)}</dd>`
+    : `<dt>Wpłynęło</dt><dd class="kwota"><strong>${formatZl(wplynelo)}</strong></dd>
+      ${wTymGotowka}`}
       <dt>Należne${doDnia < z.do ? ' do dziś' : ''}</dt><dd class="kwota">${formatZl(nalezne)}</dd>
       <dt>Ściągalność</dt><dd>${nalezne ? procent(pokryte / nalezne) : '—'}</dd>
-      ${miesiace.length > 1 ? `<dt>Średnio na miesiąc</dt><dd class="kwota">${formatZl(Math.round(wplynelo / Math.max(1,
+      ${miesiace.length > 1 ? `<dt>Średnio na miesiąc${podzial ? ' (razem)' : ''}</dt><dd class="kwota">${formatZl(Math.round(wplynelo / Math.max(1,
     miesiace.filter((m) => m.klucz <= dzis.slice(0, 7)).length)))}</dd>` : ''}
-    </dl>${slupki}`;
+    </dl>${wykresPrzychodu(miesiace, podzial)}`;
+}
+
+/** Karta „Faktury (FV)” (prośba 28.12.2026): wpłaty za faktury w okresie według klientów – osobno od najmu. */
+function kartaFaktur(s, z) {
+  const wiersze = fakturyKlientow(daneDoDzis(s).payments, z.od, z.do);
+  const pokaz = `<p><button type="button" class="link-btn" data-akcja="idz" data-ekran="wplaty" data-filtr="fv">Wszystkie wpłaty FV ›</button></p>`;
+  if (!wiersze.length) return `<p class="wyciszony">Brak wpłat za faktury w tym okresie.</p>${pokaz}`;
+  const razem = wiersze.reduce((x, w) => x + w.kwotaGr, 0);
+  const liczba = wiersze.reduce((x, w) => x + w.liczba, 0);
+  const nazwa = (w) => {
+    const k = w.klientId && s.indeksy.klienci.get(w.klientId);
+    return k ? `<a href="#/klienci/${encodeURIComponent(k.id)}">${esc(k.name)}</a>` : '<span class="wyciszony">bez przypisanego klienta</span>';
+  };
+  return `<div class="tabela-przewijana"><table class="tabela"><thead><tr><th scope="col">Klient</th><th scope="col" class="kwota">Wpłaty</th>
+      <th scope="col" class="kwota">Kwota brutto</th></tr></thead>
+      <tbody>${wiersze.map((w) => `<tr><td>${nazwa(w)}</td><td class="kwota">${w.liczba}</td><td class="kwota">${formatZl(w.kwotaGr)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th scope="row">Razem</th><td class="kwota">${liczba}</td><td class="kwota"><strong>${formatZl(razem)}</strong></td></tr></tfoot></table></div>
+    ${pokaz}
+    <p class="podpowiedz">Wpłaty za faktury nie liczą się do ryczałtu ani limitu VAT.</p>`;
 }
 
 function kartaVat(s, rok) {
   const dzis = dzisiaj();
-  const limity = limityVat(s.dane, { rok, dzis, limitGr: ustawienia(s).vat_limit_gr });
+  const limity = limityVat(daneDoDzis(s), { rok, dzis, limitGr: ustawienia(s).vat_limit_gr });
   return `${limity.map((l) => {
     const klasa = l.przekroczono || l.udzial >= PROGI_VAT[1] ? 'zalega' : l.udzial >= PROGI_VAT[0] ? 'czesciowo' : '';
     let opis = '';
@@ -86,7 +133,7 @@ function kartaVat(s, rok) {
       <p><strong>${esc(l.nazwa)}</strong><br><span class="kwota">${formatZl(l.sumaGr)}</span> z ${formatZl(l.limitGr, { grosze: false })} (${procent(l.udzial)})</p>
       ${pasek(l.udzial, klasa)}<p class="maly">${opis}</p></div>`;
   }).join('')}
-    <p class="podpowiedz">Rok ${rok}, tylko przelewy (gotówka się nie liczy), czynsz i inne przychody bez kaucji.
+    <p class="podpowiedz">Rok ${rok}, tylko przelewy i BLIK (gotówka i wpłaty za faktury się nie liczą), czynsz i inne przychody bez kaucji.
       Wskaźnik orientacyjny – sposób liczenia limitu potwierdź z księgową.</p>`;
 }
 
@@ -150,7 +197,7 @@ function kartaZysku(s, z) {
   const dzis = dzisiaj();
   const doDnia = z.do < dzis ? z.do : dzis;
   const pozycje = [...rozliczeniaKlientow(s).values()].flatMap((r) => r.pozycje);
-  const w = zyskZakresu(s.dane, { od: z.od, do: doDnia, ustawienia: ustawienia(s), pozycje });
+  const w = zyskZakresu(daneDoDzis(s), { od: z.od, do: doDnia, ustawienia: ustawienia(s), pozycje });
   const kl = () => ' class="kwota"';
   const ujemna = (html, gr) => (gr < 0 ? `<span class="status zalega">${html}</span>` : html);
   const typy = Object.entries(TYPY_JEDNOSTEK).map(([typ, t]) => {
@@ -168,11 +215,12 @@ function kartaZysku(s, z) {
     <td class="kwota">${formatZl(x.kosztyGr, { grosze: false })}${x.wspolneGr ? ` <span class="wyciszony maly">+${formatZl(x.wspolneGr, { grosze: false })}</span>` : ''}</td>
     <td${kl()}>${ujemna(formatZl(x.zyskGr, { grosze: false }), x.zyskGr)}</td></tr>`;
   return `<dl class="opis-pol">
-      <dt>Przychód (wpłaty)</dt><dd class="kwota">${formatZl(w.przychodGr)}</dd>
+      ${saFaktury(s) ? `<dt>Przychód z najmu (bez faktur)</dt><dd class="kwota">${formatZl(w.przychodGr - w.fvGr)}</dd>
+      <dt>Faktury (FV)</dt><dd class="kwota">${formatZl(w.fvGr)}</dd>` : `<dt>Przychód (wpłaty)</dt><dd class="kwota">${formatZl(w.przychodGr)}</dd>`}
       <dt>Koszty</dt><dd class="kwota">− ${formatZl(w.kosztyGr)}</dd>
       ${w.wgKategorii.map((k) => `<dt class="wyciszony">&nbsp;&nbsp;${esc(nazwaKategorii(k.kategoria))}</dt><dd class="kwota wyciszony">${formatZl(k.gr)}</dd>`).join('')}
       <dt>Ryczałt (szacunkowo)</dt><dd class="kwota">− ${formatZl(w.ryczaltGr)}</dd>
-      <dt><strong>Zysk</strong></dt><dd${kl()}><strong>${ujemna(formatZl(w.zyskGr), w.zyskGr)}</strong></dd>
+      <dt><strong>Zysk${saFaktury(s) ? ' razem' : ''}</strong></dt><dd${kl()}><strong>${ujemna(formatZl(w.zyskGr), w.zyskGr)}</strong></dd>
     </dl>
     ${typy ? `<div class="tabela-przewijana"><table class="tabela"><thead><tr><th scope="col">Typ</th><th scope="col" class="kwota">Przychód</th>
       <th scope="col" class="kwota">Koszty</th><th scope="col" class="kwota">Zysk</th></tr></thead><tbody>${typy}</tbody></table></div>` : ''}
@@ -234,9 +282,9 @@ function wierszeLat(s) {
   const u = ustawienia(s);
   const dzis = dzisiaj();
   const lata = lataDanych(s.dane, { dataStart: u.data_start, dzis });
-  return porownanieLat(s.dane, rozliczeniaKlientow(s), {
+  return porownanieLat(daneDoDzis(s), rozliczeniaKlientow(s), {
     lata, dzis, tolerancja: u.tolerance_days,
-    zysk: (od, doDnia) => zyskZakresu(s.dane, { od, do: doDnia, ustawienia: u }),
+    zysk: (od, doDnia) => zyskZakresu(daneDoDzis(s), { od, do: doDnia, ustawienia: u }),
   });
 }
 
@@ -264,7 +312,9 @@ function kartaLat(s) {
     r.czesciowy ? '<br><span class="wyciszony maly">do dziś</span>' : ''}</th>`).join('')}${
     lata.length > 1 ? `<th scope="col">${ost.rok} / ${prz.rok}</th>` : ''}</tr></thead>
       <tbody>
-        ${wiersz('Przychód', (r) => zl(r.przychodGr), '')}
+        ${saFaktury(s) ? `${wiersz('Najem (bez faktur)', (r) => zl(r.przychodGr - r.fvGr), '')}
+        ${wiersz('Faktury (FV)', (r) => zl(r.fvGr), '')}
+        ${wiersz('Przychód razem', (r) => zl(r.przychodGr), '')}` : wiersz('Przychód', (r) => zl(r.przychodGr), '')}
         ${wiersz('Średnio na miesiąc', (r) => zl(r.srednioGr), lata.length > 1 ? zmiana(ost.srednioGr, prz.srednioGr) : '')}
         ${wiersz('Ściągalność', (r) => pr(r.sciagalnosc), lata.length > 1 ? zmiana(ost.sciagalnosc, prz.sciagalnosc, { pp: true }) : '')}
         ${wiersz('Terminowość', (r) => pr(r.terminowosc), lata.length > 1 ? zmiana(ost.terminowosc, prz.terminowosc, { pp: true }) : '')}
@@ -299,9 +349,9 @@ function eksportTabeli(s, rodzaj) {
   } else if (rodzaj === 'lata') {
     const w = wierszeLat(s);
     pobierzPlik(`porownanie_lat_${dzis}.csv`, doCsv(
-      ['rok', 'do_dnia', 'przychod_zl', 'srednio_na_miesiac_zl', 'sciagalnosc_proc', 'terminowosc_proc', 'oblozenie_proc', 'koszty_zl',
+      ['rok', 'do_dnia', 'przychod_zl', 'w_tym_faktury_zl', 'srednio_na_miesiac_zl', 'sciagalnosc_proc', 'terminowosc_proc', 'oblozenie_proc', 'koszty_zl',
         'ryczalt_zl', 'zysk_zl'],
-      w.map((x) => [x.rok, x.doDnia, zlCsv(x.przychodGr), zlCsv(x.srednioGr), prCsv(x.sciagalnosc), prCsv(x.terminowosc),
+      w.map((x) => [x.rok, x.doDnia, zlCsv(x.przychodGr), zlCsv(x.fvGr), zlCsv(x.srednioGr), prCsv(x.sciagalnosc), prCsv(x.terminowosc),
         prCsv(x.oblozenie), zlCsv(x.kosztyGr), zlCsv(x.ryczaltGr), zlCsv(x.zyskGr)])));
   }
 }
@@ -352,6 +402,7 @@ function kartaRyczaltu(s, rok) {
     <p><button type="button" class="przycisk drugi" data-akcja="eksport" data-rodzaj="ryczalt" data-rok="${rok}">Zestawienie do PIT-28 (CSV)</button></p>
     <p class="podpowiedz">Trzy osobne liczniki, każdy z własnym progiem ${formatZl(u.tax_threshold_gr, { grosze: false })} i własnymi wpłatami:
       przelewy na konto Millennium, przelewy na pozostałe konta (także bez wskazanego konta i pokrycie z kaucji) oraz gotówka.
+      BLIK liczy się do konta, na które wpłynął. Wpłaty za faktury (FV) nie liczą się do żadnego licznika.
       Przychód kasowy: czynsz i inne przychody, bez kaucji i wpłat pominiętych. Przychód kwartału i ryczałt zaokrąglone
       do pełnych złotych. Kwoty orientacyjne – nie zastępują księgowej.${
   u.tax_period === 'miesiac' ? ' W Ustawieniach wybrano wpłaty miesięczne – aplikacja liczy na razie kwartalnie.' : ''}</p>`;
@@ -359,7 +410,7 @@ function kartaRyczaltu(s, rok) {
 
 /** „ryczałt roku 2 450 zł · wpłacono 1 900 zł” – w nagłówku zwiniętego licznika. */
 function podsumowanieLicznika(s, rok, grupa) {
-  const z = zestawienieRoku(daneGrupy(s.dane, grupa), { rok, dzis: dzisiaj(), ustawienia: ustawienia(s) });
+  const z = zestawienieRoku(daneGrupy(daneDoDzis(s), grupa), { rok, dzis: dzisiaj(), ustawienia: ustawienia(s) });
   return `przychód ${formatZl(z.przychodGr, { grosze: false })} · ryczałt ${formatZl(z.ryczaltKwartalyGr, { grosze: false })} · wpłacono ${
     formatZl(z.wplaconoGr, { grosze: false })}`;
 }
@@ -368,7 +419,7 @@ function podsumowanieLicznika(s, rok, grupa) {
 function tabelaLicznika(s, rok, grupa) {
   const u = ustawienia(s);
   const dzis = dzisiaj();
-  const dane = daneGrupy(s.dane, grupa);
+  const dane = daneGrupy(daneDoDzis(s), grupa);
   const z = zestawienieRoku(dane, { rok, dzis, ustawienia: u });
   const wiersze = z.kwartaly.map((k) => {
     const st = STATUSY_KWARTALU[k.status];
@@ -423,7 +474,7 @@ function formularzRyczaltu(s) {
   const kw = kwartalZAdresu(s);
   if (!kw) return pustyStan('Nie ma takiego kwartału.', [{ tekst: 'Wróć do raportów', href: '#/raporty' }]);
   const u = ustawienia(s);
-  const k = zestawienieRoku(daneGrupy(s.dane, kw.grupa), { rok: kw.rok, dzis: dzisiaj(), ustawienia: u }).kwartaly[kw.q - 1];
+  const k = zestawienieRoku(daneGrupy(daneDoDzis(s), kw.grupa), { rok: kw.rok, dzis: dzisiaj(), ustawienia: u }).kwartaly[kw.q - 1];
   const f = stanFormularza(s, `raporty/ryczalt/${s.ui.akcja}`, () => (k.wplata
     ? { paid_on: k.wplata.paid_on, amount_gr: kwotaDoPola(k.wplata.amount_gr) }
     : { paid_on: dzisiaj(), amount_gr: kwotaDoPola(k.ryczaltGr) }));
@@ -473,6 +524,7 @@ export default {
       ${z.tytul ? `<p class="podpowiedz">${esc(z.tytul)}: ${formatData(z.od)} – ${formatData(z.do)}</p>` : ''}
       <div class="siatka">
         ${karta('przychod', 'Przychód', kartaPrzychodu(s, z))}
+        ${saFaktury(s) ? karta('faktury', 'Faktury (FV)', kartaFaktur(s, z)) : ''}
         ${karta('zysk', 'Koszty i zysk', kartaZysku(s, z))}
         ${karta('vat', `Limity zwolnienia z VAT ${rok}`, kartaVat(s, rok))}
         ${karta('brakujace', 'Brakujące wpłaty', kartaBrakujacych(s, okres, z), 'szeroka')}
@@ -507,7 +559,7 @@ export default {
         await ctx.db.usun('tax_payments', wplata.id);
         s.dane = { ...s.dane, tax_payments: s.dane.tax_payments.filter((t) => t.id !== wplata.id) };
         ctx.toast(`Usunięto wpłatę ryczałtu (${nazwaGrupy(kw.grupa)}) za ${etykietaKwartalu(kw.q)} ${kw.rok}`);
-        ctx.nawiguj('raporty');
+        ctx.wroc('raporty');
       } catch (e) {
         ctx.toast(e.message);
       }
@@ -528,7 +580,7 @@ export default {
           : await ctx.db.wstaw('tax_payments', wiersz);
         ctx.scal({ tax_payments: [zapisana] });
         ctx.toast(`Zapisano wpłatę ryczałtu (${nazwaGrupy(kw.grupa)}) ${formatZl(zapisana.amount_gr, { grosze: false })} za ${etykietaKwartalu(kw.q)} ${kw.rok}`);
-        ctx.nawiguj('raporty');
+        ctx.wroc('raporty');
       });
     },
   },

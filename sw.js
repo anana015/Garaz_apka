@@ -8,7 +8,7 @@
 // Po dodaniu pliku do aplikacji dopisz go do PLIKI (pilnuje tego tests/pwa.test.js)
 // i podnieś WERSJA, żeby stara pamięć podręczna została usunięta.
 
-const WERSJA = 'najem-0.27.0';
+const WERSJA = 'najem-0.28.1';
 const LIMIT_SIECI_MS = 4000;   // słaby zasięg: po 4 s pokaż kopię, jeśli jest
 
 const PLIKI = [
@@ -31,6 +31,7 @@ const PLIKI = [
   'js/dane.js',
   'js/db.js',
   'js/formularz.js',
+  'js/historia.js',
   'js/koszty.js',
   'js/mapa.js',
   'js/okresy.js',

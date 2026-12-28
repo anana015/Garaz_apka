@@ -142,6 +142,9 @@ export function komunikatZapisu(error) {
   const m = `${error?.message ?? ''} ${error?.details ?? ''}`;
   const ograniczenie = Object.keys(OGRANICZENIA).find((nazwa) => m.includes(nazwa));
   if (ograniczenie) return OGRANICZENIA[ograniczenie];
+  if (/for_month|invoices|payments_method_check|bank_accounts_bank/.test(m)) {
+    return 'BLIK, FV, „Za miesiąc” i konto Erste wymagają zmiany w bazie. Uruchom w Supabase plik supabase/migracje/020_blik_fv_za_miesiac.sql.';
+  }
   if (/settled_through/.test(m)) {
     return '„Rozliczone do” wymaga zmiany w bazie. Uruchom w Supabase plik supabase/migracje/019_rozliczone_do.sql.';
   }

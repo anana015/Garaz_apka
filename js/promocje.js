@@ -11,12 +11,14 @@
 //            listopad 60 zł, grudzień 100 zł, styczeń 40 + 120 = 160 zł, potem 200 zł);
 //  - 23.–31. końcówka miesiąca gratis, potem N pełnych miesięcy z rabatem (start 25.11 → listopad 0 zł,
 //            grudzień i styczeń po 100 zł, od 01.02 normalnie).
+// Od 0.28.0 (prośba 28.12.2026) reguła to tylko podpowiedź: dni gratis na początku wybiera się osobno (gratis: brak / N dni /
+// do końca miesiąca), a kwotę każdego miesiąca można wpisać ręcznie w podglądzie (zapis jako zmiana kwoty miesiąca).
 // Podział miesiąca robią stawki „od dnia” (rental_rates.from_day, migracja 013) – js/okresy.js.
 // Okresy dłuższe niż miesiąc (kwartał, pół roku, rok): reguła z 0.13.0 – N okresów, koniec na początku okresu.
 // Jednorazowy SQL supabase/jednorazowe/promocja_startowa_boxy.sql (najmy sprzed 0.19.0) zostaje przy regule z 0.13.0.
 
 import { naleznosciNajmu, pierwszyOkresOd } from './okresy.js';
-import { dodajDni, dodajMiesiace, formatData, iso, parseData } from './utils.js';
+import { dodajDni, dodajMiesiace, formatData, iso, parseData, roznicaDni } from './utils.js';
 
 export const DOMYSLNE_PROMOCJE = Object.freeze([
   Object.freeze({ id: 'startowa', nazwa: 'Promocja startowa −50% / 2 mies.', rabat: 50, okresy: 2 }),
@@ -27,6 +29,29 @@ export const DOMYSLNE_PROMOCJE = Object.freeze([
 export const KONIEC_PROMOCJI = 'koniec promocji';
 /** Dopisek powodu stawki 0 zł na końcówkę miesiąca (start od 23. dnia). */
 export const GRATIS = ' – końcówka miesiąca gratis';
+
+/** Dni gratis na początku – opcje formularza. „inne” = własna liczba dni (pole gratis_dni). */
+export const OPCJE_GRATIS = Object.freeze([
+  { wartosc: '', tekst: 'Bez dni gratis' },
+  { wartosc: '7', tekst: 'Tydzień gratis' },
+  { wartosc: '14', tekst: 'Dwa tygodnie gratis' },
+  { wartosc: 'miesiac', tekst: 'Gratis do końca miesiąca' },
+  { wartosc: 'inne', tekst: 'Inna liczba dni…' },
+]);
+
+/** Podpowiedź pola „Dni gratis” dla dnia startu: od 23. dnia – do końca miesiąca (jak dotąd), wcześniej – brak. */
+export const domyslneGratis = (od) => ((parseData(od)?.d ?? 1) >= 23 ? 'miesiac' : '');
+
+/**
+ * Pole „Dni gratis” → parametr gratis planu: 0 | liczba dni | 'miesiac'. Zwraca { gratis } albo { blad }.
+ * @param {object} w pola gratis i gratis_dni
+ */
+export function czytajGratis(w) {
+  if (!w.gratis) return { gratis: 0 };
+  if (w.gratis === 'miesiac') return { gratis: 'miesiac' };
+  const dni = Number(String(w.gratis === 'inne' ? w.gratis_dni ?? '' : w.gratis).trim());
+  return Number.isInteger(dni) && dni >= 1 && dni <= 92 ? { gratis: dni } : { gratis: 0, blad: 'Od 1 do 92 dni.' };
+}
 
 /** Lista promocji z ustawień albo domyślna. */
 export function listaPromocji(ustawienia) {
@@ -44,22 +69,16 @@ export const stawkaPromocyjna = (normalnaGr, rabat) => Math.round((normalnaGr * 
  * Rabat i liczba okresów z pól formularza. Zwraca { bledy, rabat, okresy }.
  * pola: nazwy pól z rabatem i liczbą okresów (różne w nowym najmie i w formularzu promocji).
  */
-export function czytajWarunki(w, { rabat: poleRabatu = 'rabat', okresy: poleOkresow = 'okresy' } = {}) {
+export function czytajWarunki(w, { rabat: poleRabatu = 'rabat', okresy: poleOkresow = 'okresy', bezRabatu = false } = {}) {
   const bledy = {};
   const rabat = Number(String(w[poleRabatu] ?? '').trim().replace(',', '.').replace(/%$/, ''));
+  // bezRabatu: same dni gratis (rabat 0) – liczba miesięcy nie ma wtedy znaczenia.
+  if (bezRabatu && rabat === 0) return { bledy, rabat: 0, okresy: 0 };
   if (!(rabat > 0 && rabat < 100)) bledy[poleRabatu] = 'Rabat od 1 do 99%.';
   const okresy = Number(String(w[poleOkresow] ?? '').trim());
   if (!Number.isInteger(okresy) || okresy < 1 || okresy > 24) bledy[poleOkresow] = 'Od 1 do 24 miesięcy.';
   return { bledy, rabat, okresy };
 }
-
-/** Opis wariantu reguły dla podglądu. */
-export const OPIS_WARIANTU = {
-  'poczatek-miesiaca': 'start 1.–10. dnia: ten miesiąc to 1. miesiąc promocji',
-  'srodek-miesiaca': 'start 11.–22. dnia: do tego samego dnia, potem proporcjonalnie (do 10 zł)',
-  'koniec-miesiaca': 'start od 23. dnia: końcówka miesiąca gratis, potem pełne miesiące z rabatem',
-  okresy: 'okresy dłuższe niż miesiąc: N okresów',
-};
 
 /** Reguła z 0.13.0 – dla okresów dłuższych niż miesiąc. */
 function planOkresowy(najem, { promocyjnaGr, okresy, od }) {
@@ -72,34 +91,51 @@ function planOkresowy(najem, { promocyjnaGr, okresy, od }) {
 
 /**
  * Plan promocji dla najmu od dnia `od` (domyślnie start najmu) przez `okresy` miesięcy – reguła z nagłówka pliku.
+ * gratis (0.28.0): null – według reguły (od 23. dnia końcówka miesiąca gratis); 0 – bez dni gratis; N – pierwsze N dni
+ * za 0 zł (koniec promocji się nie przesuwa); 'miesiac' – za 0 zł do końca miesiąca, potem `okresy` pełnych miesięcy.
+ * rabat 0 – same dni gratis.
  * @returns {{ wariant, poczatek, gratisDo, promocjaOd, koniec, promocyjnaGr, okresy } | null}
  *   poczatek – pierwszy dzień promocji (także gratisowy); gratisDo – ostatni dzień gratis (albo null);
  *   promocjaOd – pierwszy dzień z rabatem; koniec – pierwszy dzień normalnej stawki (null – najem kończy się wcześniej);
  *   null – najem kończy się przed `od`.
  */
-export function planPromocji(najem, { normalnaGr, rabat, okresy, od = najem.start_on }) {
+export function planPromocji(najem, { normalnaGr, rabat, okresy, od = najem.start_on, gratis = null }) {
   if (!parseData(od)) return null;
   const odDnia = od < najem.start_on ? najem.start_on : od;
   if (najem.end_on != null && odDnia > najem.end_on) return null;
   const promocyjnaGr = stawkaPromocyjna(normalnaGr, rabat);
-  if ((najem.period_months ?? 1) !== 1) return planOkresowy(najem, { promocyjnaGr, okresy, od: odDnia });
+  if ((najem.period_months ?? 1) !== 1) return rabat ? planOkresowy(najem, { promocyjnaGr, okresy, od: odDnia }) : null;   // dni gratis tylko przy okresach miesięcznych
 
   const p = parseData(odDnia);
   const pierwszy = iso(p.y, p.m, 1);
+  const nastepny = dodajMiesiace(pierwszy, 1);
+  const doKoncaMiesiaca = gratis === 'miesiac' || (gratis == null && p.d >= 23);
+  const dniGratis = Number.isInteger(gratis) ? gratis : 0;
+  if (!rabat) {
+    if (!doKoncaMiesiaca && !dniGratis) return null;
+    const koniec = doKoncaMiesiaca ? nastepny : dodajDni(odDnia, dniGratis);
+    return { wariant: 'gratis', poczatek: odDnia, gratisDo: dodajDni(koniec, -1), dniGratis: doKoncaMiesiaca ? null : dniGratis,
+      promocjaOd: null, koniec: najem.end_on != null && koniec > najem.end_on ? null : koniec, promocyjnaGr: 0, okresy: 0 };
+  }
   let plan;
-  if (p.d <= 10) {
-    const poczatek = pierwszy < najem.start_on ? najem.start_on : pierwszy;
-    plan = { wariant: 'poczatek-miesiaca', poczatek, gratisDo: null, promocjaOd: poczatek, koniec: dodajMiesiace(pierwszy, okresy) };
-  } else if (p.d <= 22) {
-    plan = { wariant: 'srodek-miesiaca', poczatek: odDnia, gratisDo: null, promocjaOd: odDnia,
-      koniec: dodajDni(dodajMiesiace(odDnia, okresy), 1) };
-  } else {
-    const nastepny = dodajMiesiace(pierwszy, 1);
+  if (doKoncaMiesiaca) {
     plan = { wariant: 'koniec-miesiaca', poczatek: odDnia, gratisDo: dodajDni(nastepny, -1), promocjaOd: nastepny,
       koniec: dodajMiesiace(pierwszy, okresy + 1) };
+  } else if (p.d <= 10) {
+    const poczatek = pierwszy < najem.start_on ? najem.start_on : pierwszy;
+    plan = { wariant: 'poczatek-miesiaca', poczatek, gratisDo: null, promocjaOd: poczatek, koniec: dodajMiesiace(pierwszy, okresy) };
+  } else {
+    plan = { wariant: 'srodek-miesiaca', poczatek: odDnia, gratisDo: null, promocjaOd: odDnia,
+      koniec: dodajDni(dodajMiesiace(odDnia, okresy), 1) };
+  }
+  if (dniGratis) {
+    const platneOd = dodajDni(odDnia, dniGratis);
+    // Gratis dłuższy niż promocja: od razu normalna stawka po dniach gratis.
+    plan = { ...plan, poczatek: odDnia, gratisDo: dodajDni(platneOd, -1), dniGratis,
+      promocjaOd: platneOd < plan.koniec ? platneOd : null, koniec: platneOd < plan.koniec ? plan.koniec : platneOd };
   }
   const poKoncu = (d) => najem.end_on != null && d > najem.end_on;
-  return { ...plan, promocjaOd: poKoncu(plan.promocjaOd) ? null : plan.promocjaOd,
+  return { ...plan, promocjaOd: plan.promocjaOd && poKoncu(plan.promocjaOd) ? null : plan.promocjaOd,
     koniec: poKoncu(plan.koniec) ? null : plan.koniec, promocyjnaGr, okresy };
 }
 
@@ -111,7 +147,8 @@ export function wierszeStawek(najemId, plan, normalnaGr, powod) {
   const odDnia = (d) => plan.wariant !== 'okresy' && parseData(d).d !== 1;
   const wiersze = [];
   if (plan.gratisDo) {
-    wiersze.push({ rental_id: najemId, valid_from: plan.poczatek, amount_gr: 0, reason: `${powod}${GRATIS}`, from_day: true });
+    const dopisek = plan.dniGratis ? ` – ${plan.dniGratis} dni gratis` : GRATIS;
+    wiersze.push({ rental_id: najemId, valid_from: plan.poczatek, amount_gr: 0, reason: `${powod}${dopisek}`, from_day: true });
   }
   if (plan.promocjaOd) {
     wiersze.push({ rental_id: najemId, valid_from: plan.promocjaOd, amount_gr: plan.promocyjnaGr, reason: powod,
@@ -133,9 +170,10 @@ export const jestMigracja013 = (stawki = []) => !stawki.length || stawki.some((s
 /**
  * Kwoty w kolejnych miesiącach promocji – do podglądu przed zapisem:
  * [{ poczatek, koniec, kwotaGr, czesci }] od miesiąca startu promocji do pierwszego pełnego miesiąca po niej.
- * stawki – obecne stawki najmu (te sprzed promocji zostają, te od jej początku zastąpi promocja).
+ * stawki – obecne stawki najmu (te sprzed promocji zostają, te od jej początku zastąpi promocja);
+ * korekty – dotychczasowe zmiany kwot miesięcy (charge_adjustments) – zostają i są wliczone w kwotaGr.
  */
-export function harmonogramPromocji(najem, { plan, normalnaGr, powod = 'promocja', stawki = [] }) {
+export function harmonogramPromocji(najem, { plan, normalnaGr, powod = 'promocja', stawki = [], korekty = [] }) {
   if (!plan) return [];
   const nowe = wierszeStawek(najem.id, plan, normalnaGr, powod);
   const wszystkie = [...stawki.filter((st) => st.valid_from < plan.poczatek), ...nowe];
@@ -146,10 +184,49 @@ export function harmonogramPromocji(najem, { plan, normalnaGr, powod = 'promocja
   // Do miesiąca, w którym zaczyna się normalna stawka; gdy zaczyna się 1. dnia – ten miesiąc też (pokazuje pełną kwotę).
   const doMiesiaca = iso(k.y, k.m, 1);
   return naleznosciNajmu({ ...najem, id: najem.id ?? 'nowy' }, {
-    stawki: wszystkie, dataStart: najem.start_on, dzis: najem.start_on,
+    stawki: wszystkie, korekty, dataStart: najem.start_on, dzis: plan.poczatek,
     horyzontMiesiecy: Math.max(3, (plan.okresy ?? 1) * (najem.period_months ?? 1) + 14),
-  }).filter((n) => n.poczatek >= (odMiesiaca < najem.start_on ? najem.start_on : odMiesiaca) && n.poczatek <= doMiesiaca)
-    .map(({ poczatek, koniec: kon, kwotaGr, czesci, stawkaGr }) => ({ poczatek, koniec: kon, kwotaGr, czesci, stawkaGr }));
+  }).filter((n) => n.poczatek >= (odMiesiaca < najem.start_on ? najem.start_on : odMiesiaca)
+    && n.poczatek.slice(0, 7) <= doMiesiaca.slice(0, 7))
+    .map(({ poczatek, koniec: kon, kwotaGr, czesci, stawkaGr, bazowaGr, korektaGr, korektaOpis }) => ({
+      poczatek, koniec: kon, kwotaGr, czesci, stawkaGr, bazowaGr, korektaGr, korektaOpis }));
+}
+
+// ---------------------------------------------------------------------
+// Ręczne kwoty miesięcy (0.28.0) – wspólne dla promocji i ekranu „Kwoty miesięcy”
+// ---------------------------------------------------------------------
+
+/** Powód zmiany kwoty, gdy nie wpisano własnego. */
+export const POWOD_RECZNY = 'Ręczna zmiana kwoty';
+/** Powód kwoty wpisanej w podglądzie promocji – należy do promocji: znika razem z nią i przy zmianie jej warunków. */
+export const POWOD_PROMOCJI = 'promocja – kwota ustalona ręcznie';
+
+/** Korekta z rozliczenia prądu (powiązana z odczytem licznika) – nie wolno jej zmieniać razem z ręczną kwotą. */
+export const korektaPradu = (a, odczyty = []) => /^Prąd /.test(a.reason ?? '') || odczyty.some((o) => o.adjustment_id === a.id);
+
+/**
+ * Wpisane kwoty miesięcy → co zapisać w charge_adjustments, żeby miesiąc wynosił tyle, ile wpisano.
+ * Ręczna korekta miesiąca, która już jest, zostaje poprawiona (albo usunięta, gdy wychodzi 0) zamiast dokładania kolejnej.
+ * @param {string} najemId
+ * @param {Array<{ poczatek, koniec, bazowaGr, korektaGr }>} miesiace należności po zmianie stawek (z dotychczasowymi korektami)
+ * @param {Object<string, number>} kwoty { 'RRRR-MM-DD' (początek okresu): kwota w groszach }
+ * @param {{ korekty?: Array, odczyty?: Array, powod?: string }} o korekty – wiersze charge_adjustments najmu
+ * @returns {{ dodaj: Array, zmien: Array<{ id, amount_gr, reason }>, usun: Array }} usun – całe wiersze
+ */
+export function planKwotMiesiecy(najemId, miesiace, kwoty, { korekty = [], odczyty = [], powod = '' } = {}) {
+  const wynik = { dodaj: [], zmien: [], usun: [] };
+  for (const m of miesiace) {
+    const nowa = kwoty[m.poczatek];
+    if (nowa == null) continue;
+    const roznica = nowa - (m.bazowaGr + m.korektaGr);
+    if (!roznica) continue;
+    const reczna = korekty.find((a) => a.period_start >= m.poczatek && a.period_start <= m.koniec && !korektaPradu(a, odczyty));
+    if (!reczna) {
+      wynik.dodaj.push({ rental_id: najemId, period_start: m.poczatek, amount_gr: roznica, reason: powod || POWOD_RECZNY });
+    } else if (reczna.amount_gr + roznica === 0) wynik.usun.push(reczna);
+    else wynik.zmien.push({ id: reczna.id, amount_gr: reczna.amount_gr + roznica, reason: powod || reczna.reason });
+  }
+  return wynik;
 }
 
 /** Nowa pozycja listy promocji (z formularza „Inna”). id unikalne w liście. */
@@ -342,4 +419,30 @@ export function planPromocjiBoxow(dane, indeksy, { dzis, rabat = 50, okresy = 2,
   }
   const KOLEJNOSC = { uwaga: 0, nowa: 1, brak: 2, 'ma-promocje': 3 };
   return wynik.sort((a, b) => KOLEJNOSC[a.status] - KOLEJNOSC[b.status] || b.najem.start_on.localeCompare(a.najem.start_on));
+}
+
+/**
+ * Warunki istniejącej promocji do formularza (żeby dało się ją poprawić, a nie wpisywać od nowa):
+ * { rabat, okresy, od, normalnaGr, gratis, gratis_dni } – z ostatniej promocji w historii stawek; null – brak promocji.
+ */
+export function warunkiPromocji(najem, stawki = []) {
+  const p = promocjeNajmu(stawki).at(-1);
+  if (!p?.regularnaGr) return null;
+  const samGratis = p.promocyjnaGr === 0 && !p.gratisDo;
+  const gratisDo = samGratis ? p.do : p.gratisDo;
+  const koniecMiesiaca = gratisDo && dodajDni(dodajMiesiace(`${p.od.slice(0, 7)}-01`, 1), -1);
+  const dni = gratisDo ? roznicaDni(p.od, gratisDo) + 1 : 0;
+  const gratis = !gratisDo ? '' : gratisDo === koniecMiesiaca ? 'miesiac' : [7, 14].includes(dni) ? String(dni) : 'inne';
+  const rabat = samGratis ? 0 : Math.round((1 - p.promocyjnaGr / p.regularnaGr) * 1000) / 10;
+  let okresy = 2;
+  if (!samGratis && p.do) {
+    const { gratis: g } = czytajGratis({ gratis, gratis_dni: dni });
+    for (let n = 1; n <= 24; n++) {
+      if (planPromocji(najem, { normalnaGr: p.regularnaGr, rabat: rabat || 1, okresy: n, od: p.od, gratis: g })?.koniec === dodajDni(p.do, 1)) {
+        okresy = n;
+        break;
+      }
+    }
+  }
+  return { rabat, okresy, od: p.od, normalnaGr: p.regularnaGr, gratis, gratis_dni: gratis === 'inne' ? String(dni) : '', promocja: p };
 }

@@ -23,8 +23,13 @@ export const GRUPY_RYCZALTU = Object.freeze([
 ]);
 export const nazwaGrupy = (id) => GRUPY_RYCZALTU.find((g) => g.id === id)?.nazwa ?? id;
 
-/** Licznik ryczałtu wpłaty: 'millennium' | 'pozostale' | 'gotowka'. bankKonta: Map(id konta → bank). */
+/**
+ * Licznik ryczałtu wpłaty: 'millennium' | 'pozostale' | 'gotowka'. bankKonta: Map(id konta → bank).
+ * null – wpłata za fakturę (FV): nie liczy się do żadnego licznika (prośba 28.12.2026).
+ * BLIK liczy się do licznika konta, na które wpłynął.
+ */
 export function grupaWplaty(w, bankKonta) {
+  if (w.method === 'fv') return null;
   if (w.method === 'gotowka') return 'gotowka';
   return w.bank_account_id && bankKonta.get(w.bank_account_id) === 'millennium' ? 'millennium' : 'pozostale';
 }

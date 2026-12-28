@@ -194,7 +194,7 @@ async function przypisz(form, ctx, ev) {
     f.trwa = false;
     if (wczesniej) {
       ctx.toast(`Zapisano: ${klient.name} ma dostęp do bramy ${brama.numer}`);
-      ctx.nawiguj('bramy');
+      ctx.wroc('bramy');
       return;
     }
     const dane = { telefon, pozycja: zapisany.slot };

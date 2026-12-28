@@ -304,6 +304,28 @@ test('wczytaj_kopie: zastępuje dane użytkownika kopią, nadpisuje user_id, nie
   assert.equal((await db.query('select count(*)::int as n from units where user_id = $1', [B])).rows[0].n, liczbaB, 'konto B bez zmian');
 });
 
+test('migracja 020: BLIK, FV, „Za miesiąc”, konto Erste i Millennium; stara kopia bez nowych kolumn się wczytuje', async () => {
+  await jako(A);
+  const { rows: [konto] } = await db.query("insert into bank_accounts (name, bank, invoices) values ('Erste', 'erste', true) returning *");
+  await db.query("insert into bank_accounts (name, bank) values ('Mill', 'millennium')");
+  await oczekujBledu("insert into bank_accounts (name, bank) values ('X', 'mbank')", [], /bank_accounts_bank/);
+  for (const m of ['blik', 'fv']) {
+    await db.query("insert into payments (booked_on, amount_gr, method, bank_account_id, for_month) values ('2027-01-05', 59040, $1, $2, '2026-12-01')", [m, konto.id]);
+  }
+  await oczekujBledu("insert into payments (booked_on, amount_gr, method) values ('2026-12-01', 100, 'czek')", [], /payments_method_check/);
+  await oczekujBledu("insert into payments (booked_on, amount_gr, for_month) values ('2026-12-01', 100, '2026-12-15')", [], /payments_for_month_pierwszy/);
+  const { rows: [{ w }] } = await db.query('select public.zapisz_pakiet($1) as w', [{ payments: [{ booked_on: '2026-12-10', amount_gr: 100, method: 'fv' }] }]);
+  assert.equal(w.payments[0].method, 'fv');
+
+  const kopia = await kopiaUzytkownika(A);
+  const stara = { ...kopia, payments: kopia.payments.map(({ for_month: _m, ...x }) => x),
+    bank_accounts: kopia.bank_accounts.map(({ invoices: _i, ...x }) => x) };
+  await db.query('select public.wczytaj_kopie($1)', [stara]);
+  assert.equal((await db.query('select count(*)::int as n from payments')).rows[0].n, kopia.payments.length);
+  await db.query('select public.wczytaj_kopie($1)', [kopia]);
+  assert.equal((await db.query('select count(*)::int as n from payments where for_month is not null')).rows[0].n, 2, 'nowa kopia zachowuje „Za miesiąc”');
+});
+
 test('wczytaj_kopie: błąd w kopii cofa wszystko (dane sprzed wczytania zostają)', async () => {
   await jako(A);
   const kopia = await kopiaUzytkownika(A);
