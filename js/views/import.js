@@ -78,6 +78,30 @@ function przygotuj(s, odczyt, kontoId, nazwaPliku, zrodlo = null) {
 // Ekran 1: konto i plik
 // ---------------------------------------------------------------------
 
+/** Wartość listy „Konto” dla banku, którego konta jeszcze nie ma: „nowe:erste” – konto założy się z pliku. */
+const NOWE_KONTO = 'nowe:';
+
+/** Lista „Konto”: konta użytkownika i – osobno – obsługiwane banki bez konta. */
+function opcjeKont(s, konta) {
+  const maja = new Set(konta.map((k) => k.bank));
+  return [
+    ...konta.map((k) => ({ wartosc: k.id, tekst: k.name, grupa: 'Twoje konta' })),
+    ...Object.entries(OBSLUGIWANE).filter(([bank]) => !maja.has(bank))
+      .map(([bank, nazwa]) => ({ wartosc: `${NOWE_KONTO}${bank}`, tekst: `${nazwa} – nowe konto`, grupa: 'Dodaj konto z wyciągu' })),
+  ];
+}
+
+/** Zakłada konto banku z numerem z pliku; konto z tym numerem w archiwum – przywraca. Erste to konto firmowe (FV). */
+async function zalozKonto(ctx, bank, iban) {
+  const s = ctx.state;
+  const zArchiwum = iban && s.dane.bank_accounts.find((k) => k.iban === iban);
+  const konto = zArchiwum ? await ctx.db.zmien('bank_accounts', zArchiwum.id, { archived: false })
+    : await ctx.db.wstaw('bank_accounts', { name: OBSLUGIWANE[bank], bank, iban, archived: false, ...(bank === 'erste' ? { invoices: true } : {}) });
+  ctx.scal({ bank_accounts: [konto] });
+  ctx.toast(`Dodano konto ${konto.name}`);
+  return konto;
+}
+
 function wyborPliku(s, konta) {
   const f = stanFormularza(s, 'import/plik', () => ({ konto: konta[0]?.id ?? '' }));
   return formularz(f, {
@@ -85,7 +109,8 @@ function wyborPliku(s, konta) {
     przycisk: 'Wczytaj',
     uwaga: `Rozpoznaję wyciągi: ${Object.values(OBSLUGIWANE).join(', ')}. Z innego banku wskażesz kolumny raz – zapamiętam je przy koncie.`,
     tresc: `<h2>Wczytaj wyciąg CSV</h2>
-      ${wybor(f, { nazwa: 'konto', etykieta: 'Konto', opcje: konta.map((k) => ({ wartosc: k.id, tekst: k.name })) })}
+      ${wybor(f, { nazwa: 'konto', etykieta: 'Konto', opcje: opcjeKont(s, konta),
+        podpowiedz: 'Banku nie ma wśród Twoich kont? Wybierz go z „Dodaj konto z wyciągu” – założę konto z numerem z pliku.' })}
       ${plik(f, { nazwa: 'plik', etykieta: 'Plik z banku', akceptuj: '.csv,text/csv',
         podpowiedz: 'Plik zostaje na tym urządzeniu – do bazy trafiają tylko zapisane wpłaty i koszty.' })}
       ${f.brakKonta ? `<p class="baner ostrzezenie"><span>To wyciąg z banku ${esc(OBSLUGIWANE[f.brakKonta.bank])}, a takiego konta jeszcze nie ma.
@@ -310,13 +335,13 @@ export default {
   },
 
   akcje: {
-    /** Wyciąg z banku, którego konta jeszcze nie ma – formularz konta z wpisanym bankiem i numerem. */
+    /** Wyciąg z banku, którego konta jeszcze nie ma: wybiera „nowe konto” i wczytuje ten sam plik jeszcze raz. */
     'dodaj-konto'(_el, ctx) {
-      const { bank, iban } = ctx.state.ui.form?.brakKonta ?? {};
-      if (!bank) return;
-      ctx.state.ui.noweKonto = { bank, iban };
-      ctx.state.ui.form = null;
-      ctx.nawiguj('ustawienia/konto/nowe');
+      const f = ctx.state.ui.form;
+      if (!f?.brakKonta) return;
+      Object.assign(f, { wartosci: { konto: `${NOWE_KONTO}${f.brakKonta.bank}` }, bledy: {}, brakKonta: null });
+      ctx.render();
+      document.querySelector('form[data-formularz="wyciag"]')?.requestSubmit();
     },
     'anuluj-import'(_el, ctx) {
       ctx.state.ui.wyciag = null;
@@ -345,6 +370,8 @@ export default {
       const f = s.ui.form;
       const plikWyciagu = f?.pliki?.plik;
       f.wartosci = { konto: form.elements.konto?.value ?? '' };
+      f.brakKonta = null;
+      const nowyBank = f.wartosci.konto.startsWith(NOWE_KONTO) ? f.wartosci.konto.slice(NOWE_KONTO.length) : null;
       if (!plikWyciagu) {
         f.bledy = { plik: 'Wybierz plik CSV z banku.' };
         ctx.render();
@@ -354,6 +381,12 @@ export default {
       let odczyt = odczytajWyciag(tekst);
       let kontoId = f.wartosci.konto;
       let zrodlo = null;
+      if (nowyBank && odczyt.bank !== nowyBank) {
+        f.bledy = { konto: odczyt.bank ? `Ten plik jest z banku ${OBSLUGIWANE[odczyt.bank]}, a wybrano ${OBSLUGIWANE[nowyBank]}.`
+          : `Nie rozpoznaję tego pliku jako wyciągu z banku ${OBSLUGIWANE[nowyBank]}.` };
+        ctx.render();
+        return;
+      }
       if (odczyt.nierozpoznany) {
         // Nieznany bank: zapamiętane mapowanie (najpierw wybranego konta, potem innych) albo ekran wyboru kolumn.
         const aktywne = s.dane.bank_accounts.filter((k) => !k.archived);
@@ -385,6 +418,19 @@ export default {
       }
       // Konto z numeru rachunku w pliku (7.2); gdy inne niż wybrane – przełączamy i mówimy o tym.
       const pasujace = odczyt.rachunek && s.dane.bank_accounts.find((k) => k.iban === odczyt.rachunek && !k.archived);
+      const pokazPodglad = () => {
+        s.ui.wyciag = { podglad: przygotuj(s, odczyt, kontoId, plikWyciagu.name, zrodlo) };
+        s.ui.form = null;
+        ctx.render();
+        globalThis.scrollTo?.(0, 0);
+      };
+      if (nowyBank && !pasujace) {
+        await zapisz(ctx, async () => {
+          kontoId = (await zalozKonto(ctx, nowyBank, odczyt.rachunek)).id;
+          pokazPodglad();
+        });
+        return;
+      }
       if (pasujace && pasujace.id !== kontoId) {
         ctx.toast(`Ten wyciąg jest z konta ${pasujace.name} – przełączyłam.`);
         kontoId = pasujace.id;
@@ -392,15 +438,12 @@ export default {
       const konto = s.indeksy.konta.get(kontoId);
       if (konto && odczyt.bank && konto.bank !== odczyt.bank && konto.bank !== 'inny') {
         const jest = s.dane.bank_accounts.some((k) => k.bank === odczyt.bank && !k.archived);
-        f.brakKonta = jest ? null : { bank: odczyt.bank, iban: odczyt.rachunek };
+        f.brakKonta = jest ? null : { bank: odczyt.bank };
         f.bledy = { konto: `Ten plik jest z banku ${OBSLUGIWANE[odczyt.bank]}, a wybrane konto to ${BANKI[konto.bank] ?? konto.bank}.` };
         ctx.render();
         return;
       }
-      s.ui.wyciag = { podglad: przygotuj(s, odczyt, kontoId, plikWyciagu.name, zrodlo) };
-      s.ui.form = null;
-      ctx.render();
-      globalThis.scrollTo?.(0, 0);
+      pokazPodglad();
     },
 
     /** Wybrane kolumny → (opcjonalnie) zapamiętanie przy koncie → podgląd wpłat. */

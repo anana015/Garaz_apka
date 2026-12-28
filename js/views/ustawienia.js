@@ -414,12 +414,7 @@ function formularzKonta(s, konto) {
   const f = stanFormularza(s, `ustawienia/konto/${s.ui.akcja}`, () => (konto
     ? { name: konto.name, bank: konto.bank, iban: konto.iban ? formatRachunek(konto.iban) : '', archived: konto.archived ? 'on' : '',
       invoices: konto.invoices ? 'on' : '' }
-    : (() => {
-      // Z importu wyciągu („Dodaj konto”): bank i numer rachunku z pliku.
-      const { bank = '', iban = null } = s.ui.noweKonto ?? {};
-      s.ui.noweKonto = null;
-      return { bank, iban: iban ? formatRachunek(iban) : '', name: bank ? BANKI[bank] : '', invoices: bank === 'erste' ? 'on' : '' };
-    })()));
+    : { bank: '' }));
   return formularz(f, {
     nazwa: 'konto', przycisk: konto ? 'Zapisz konto' : 'Dodaj konto', anuluj: '#/ustawienia',
     tresc: `
